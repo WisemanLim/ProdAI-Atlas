@@ -19,7 +19,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/server
 
 # make db-* 타겟이 컨테이너 셸을 쓰므로 distroless 대신 alpine (정적 바이너리)
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 RUN adduser -D -u 65532 app && mkdir -p /app/data && chown app /app/data
 COPY --from=build /out/server /server
 USER 65532
