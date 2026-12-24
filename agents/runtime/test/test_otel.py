@@ -46,3 +46,9 @@ def test_inject_writes_traceparent_from_current_span():
     with otel.tracer().start_as_current_span("x") as sp:
         headers = otel.inject({})
     assert headers["traceparent"].split("-")[1] == format(sp.get_span_context().trace_id, "032x")
+
+
+def test_server_span_carries_the_org_set_by_the_proxy(client):
+    _exporter.clear()
+    client.post("/a2a", json={"jsonrpc": "2.0", "id": 1, "method": "ListTasks", "params": {}}, headers={"X-Atlas-Org": "org-t"})
+    assert [s.attributes["atlas.tenant"] for s in _exporter.get_finished_spans() if "atlas.tenant" in s.attributes] == ["org-t"]

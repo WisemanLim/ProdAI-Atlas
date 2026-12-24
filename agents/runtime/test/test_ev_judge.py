@@ -70,7 +70,7 @@ def handler(req: httpx.Request) -> httpx.Response:
         # 피평가 타깃: 프롬프트 v1 은 규정을 모르고 v2 는 안다
         ans = "환불은 3 영업일 안에 처리됩니다" if "v2" in body["messages"][0]["content"] else "확인해 보겠습니다"
         return httpx.Response(200, json={"choices": [{"message": {"content": ans}}]}, headers={"x-atlas-cost-usd": "0.001"})
-    if url.endswith("/io"):
+    if req.url.path.endswith("/io"):
         tid = url.split("/v1/traces/")[1].split("/")[0]
         i, o = OB_TRACES[tid]
         return httpx.Response(200, json={"trace_id": tid, "captured": True, "input": i, "output": o})

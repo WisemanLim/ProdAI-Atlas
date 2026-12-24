@@ -1,4 +1,7 @@
-"""EV 저장소 — 골든셋·항목·검수 이력(append-only)·불변 버전·평가 실행/결과 (FR-EV-GOLD-01·02·06 · EV-REG)."""
+"""EV 저장소 — 골든셋·항목·검수 이력(append-only)·불변 버전·평가 실행/결과 (FR-EV-GOLD-01·02·06 · EV-REG).
+
+조직(tenant)은 데이터셋·judge·실행·점수·온라인 규칙이 갖고, 항목·버전·결과는 소속 데이터셋·실행을 따른다.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +19,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
     select,
 )
@@ -37,8 +41,10 @@ def content_sha(input_: Any, expected: Any, rubric: Any) -> str:
 
 class DatasetRow(Base):
     __tablename__ = "ev_datasets"
+    __table_args__ = (UniqueConstraint("tenant", "name", name="uq_ev_datasets_tenant_name"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    name: Mapped[str] = mapped_column(String(128), unique=True)
+    tenant: Mapped[str] = mapped_column(String(128))
+    name: Mapped[str] = mapped_column(String(128))
     description: Mapped[str] = mapped_column(Text)
     input_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -85,6 +91,7 @@ class VersionRow(Base):
 class RunRow(Base):
     __tablename__ = "ev_runs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant: Mapped[str] = mapped_column(String(128))
     suite_name: Mapped[str] = mapped_column(String(128))
     suite: Mapped[dict] = mapped_column(JSON)
     dataset_id: Mapped[str] = mapped_column(String(36))
@@ -112,8 +119,9 @@ class ResultRow(Base):
 
 
 class JudgeRow(Base):
-    """루브릭 judge 버전 (FR-EV-JUDGE-01) — (name, version) 불변, 개정은 새 버전."""
+    """루브릭 judge 버전 (FR-EV-JUDGE-01) — (tenant, name, version) 불변, 개정은 새 버전."""
     __tablename__ = "ev_judges"
+    tenant: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(128), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     mode: Mapped[str] = mapped_column(String(16))              # binary | pairwise | rag
@@ -161,22 +169,23 @@ class OnlineRuleRow(Base):
 
 
 class EvStore:
-    def __init__(self, engine: Engine):
-        self.engine = engine
+    def __init__(self, engine: Engine, tenant: str | None):
+        self.engine, self.tenant = engine, tenant   # None = 모든 조직의 온라인 규칙 (주기 실행만)
 
     def s(self) -> Session:
         return Session(self.engine, expire_on_commit=False)
 
     # 데이터셋
     def create_dataset(self, name: str, description: str, input_schema: dict | None) -> DatasetRow:
-        row = DatasetRow(id=str(uuid.uuid4()), name=name, description=description, input_schema=input_schema, created_at=now())
+        row = DatasetRow(id=str(uuid.uuid4()), tenant=self.tenant, name=name, description=description, input_schema=input_schema, created_at=now())
         with self.s() as s, s.begin():
             s.add(row)
         return row
 
     def dataset(self, key: str) -> DatasetRow | None:
         with self.s() as s:
-            return s.get(DatasetRow, key) or s.scalars(select(DatasetRow).where(DatasetRow.name == key)).first()
+            mine = select(DatasetRow).where(DatasetRow.tenant == self.tenant)
+            return s.scalars(mine.where(DatasetRow.id == key)).first() or s.scalars(mine.where(DatasetRow.name == key)).first()
 
     def set_schema(self, dataset_id: str, schema: dict | None) -> None:
         with self.s() as s, s.begin():
@@ -184,7 +193,7 @@ class EvStore:
 
     def datasets(self) -> list[DatasetRow]:
         with self.s() as s:
-            return list(s.scalars(select(DatasetRow).order_by(DatasetRow.name)))
+            return list(s.scalars(select(DatasetRow).where(DatasetRow.tenant == self.tenant).order_by(DatasetRow.name)))
 
     # 항목
     def add_item(self, dataset_id: str, input_: Any, expected: Any, rubric: Any, tags: list[str], source: str,
@@ -199,7 +208,8 @@ class EvStore:
 
     def item(self, iid: str) -> ItemRow | None:
         with self.s() as s:
-            return s.get(ItemRow, iid)
+            return s.scalars(select(ItemRow).join(DatasetRow, DatasetRow.id == ItemRow.dataset_id)
+                             .where(ItemRow.id == iid, DatasetRow.tenant == self.tenant)).first()
 
     def items(self, dataset_id: str, status: str | None = None) -> list[ItemRow]:
         q = select(ItemRow).where(ItemRow.dataset_id == dataset_id).order_by(ItemRow.created_at, ItemRow.id)
@@ -252,7 +262,7 @@ class EvStore:
 
     # 실행
     def create_run(self, suite: dict, dataset_id: str, version: int) -> RunRow:
-        row = RunRow(id=str(uuid.uuid4()), suite_name=suite["name"], suite=suite, dataset_id=dataset_id, dataset_version=version,
+        row = RunRow(id=str(uuid.uuid4()), tenant=self.tenant, suite_name=suite["name"], suite=suite, dataset_id=dataset_id, dataset_version=version,
                      status="running", created_at=now())
         with self.s() as s, s.begin():
             s.add(row)
@@ -270,11 +280,11 @@ class EvStore:
 
     def run(self, rid: str) -> RunRow | None:
         with self.s() as s:
-            return s.get(RunRow, rid)
+            return s.scalars(select(RunRow).where(RunRow.id == rid, RunRow.tenant == self.tenant)).first()
 
     def runs(self, limit: int) -> list[RunRow]:
         with self.s() as s:
-            return list(s.scalars(select(RunRow).order_by(RunRow.created_at.desc()).limit(limit)))
+            return list(s.scalars(select(RunRow).where(RunRow.tenant == self.tenant).order_by(RunRow.created_at.desc()).limit(limit)))
 
     def results(self, rid: str) -> list[ResultRow]:
         with self.s() as s:
@@ -283,35 +293,35 @@ class EvStore:
     # judge (FR-EV-JUDGE-01)
     def add_judge(self, name: str, **f: Any) -> JudgeRow:
         with self.s() as s, s.begin():
-            v = (s.scalar(select(func.max(JudgeRow.version)).where(JudgeRow.name == name)) or 0) + 1
-            row = JudgeRow(name=name, version=v, created_at=now(), calibration=None, **f)
+            v = (s.scalar(select(func.max(JudgeRow.version)).where(JudgeRow.tenant == self.tenant, JudgeRow.name == name)) or 0) + 1
+            row = JudgeRow(tenant=self.tenant, name=name, version=v, created_at=now(), calibration=None, **f)
             s.add(row)
             return row
 
     def judge(self, name: str, version: int | None = None) -> JudgeRow | None:
-        q = select(JudgeRow).where(JudgeRow.name == name)
+        q = select(JudgeRow).where(JudgeRow.tenant == self.tenant, JudgeRow.name == name)
         q = q.where(JudgeRow.version == version) if version else q.order_by(JudgeRow.version.desc()).limit(1)
         with self.s() as s:
             return s.scalars(q).first()
 
     def judges(self) -> list[JudgeRow]:
         with self.s() as s:
-            return list(s.scalars(select(JudgeRow).order_by(JudgeRow.name, JudgeRow.version)))
+            return list(s.scalars(select(JudgeRow).where(JudgeRow.tenant == self.tenant).order_by(JudgeRow.name, JudgeRow.version)))
 
     def set_calibration(self, name: str, version: int, cal: dict) -> None:
         with self.s() as s, s.begin():
-            s.get(JudgeRow, (name, version)).calibration = cal
+            s.get(JudgeRow, (self.tenant, name, version)).calibration = cal
 
     # 점수 (FR-EV-SCORE-01)
     def add_scores(self, rows: list[dict[str, Any]]) -> None:
         with self.s() as s, s.begin():
             for r in rows:
-                s.add(ScoreRow(id=str(uuid.uuid4()), created_at=r.pop("created_at", now()), tenant=r.pop("tenant", "default"), **r))
+                s.add(ScoreRow(id=str(uuid.uuid4()), created_at=r.pop("created_at", now()), tenant=self.tenant, **r))
 
     def scores(self, *, scorer: str | None = None, source: str | None = None, run_id: str | None = None, trace_id: str | None = None,
-               tenant: str | None = None, limit: int = 5000) -> list[ScoreRow]:
-        q = select(ScoreRow)
-        for col, v in ((ScoreRow.scorer, scorer), (ScoreRow.source, source), (ScoreRow.run_id, run_id), (ScoreRow.trace_id, trace_id), (ScoreRow.tenant, tenant)):
+               limit: int = 5000) -> list[ScoreRow]:
+        q = select(ScoreRow).where(ScoreRow.tenant == self.tenant)
+        for col, v in ((ScoreRow.scorer, scorer), (ScoreRow.source, source), (ScoreRow.run_id, run_id), (ScoreRow.trace_id, trace_id)):
             if v is not None:
                 q = q.where(col == v)
         with self.s() as s:
@@ -319,13 +329,15 @@ class EvStore:
 
     # 온라인 규칙 (FR-EV-JUDGE-09)
     def add_rule(self, **f: Any) -> OnlineRuleRow:
-        row = OnlineRuleRow(id=str(uuid.uuid4()), created_at=now(), last_run_at=None, **f)
+        row = OnlineRuleRow(id=str(uuid.uuid4()), tenant=self.tenant, created_at=now(), last_run_at=None, **f)
         with self.s() as s, s.begin():
             s.add(row)
         return row
 
     def rules(self, enabled_only: bool = False) -> list[OnlineRuleRow]:
         q = select(OnlineRuleRow).order_by(OnlineRuleRow.created_at)
+        if self.tenant is not None:
+            q = q.where(OnlineRuleRow.tenant == self.tenant)
         if enabled_only:
             q = q.where(OnlineRuleRow.enabled.is_(True))
         with self.s() as s:
@@ -333,14 +345,14 @@ class EvStore:
 
     def rule(self, rid: str) -> OnlineRuleRow | None:
         with self.s() as s:
-            return s.get(OnlineRuleRow, rid)
+            return s.scalars(select(OnlineRuleRow).where(OnlineRuleRow.id == rid, OnlineRuleRow.tenant == self.tenant)).first()
 
     def touch_rule(self, rid: str) -> None:
         with self.s() as s, s.begin():
             s.get(OnlineRuleRow, rid).last_run_at = now()
 
     def runs_of(self, suite: str | None = None, limit: int = 200) -> list[RunRow]:
-        q = select(RunRow).where(RunRow.status == "done").order_by(RunRow.created_at).limit(limit)
+        q = select(RunRow).where(RunRow.tenant == self.tenant, RunRow.status == "done").order_by(RunRow.created_at).limit(limit)
         if suite:
             q = q.where(RunRow.suite_name == suite)
         with self.s() as s:

@@ -55,7 +55,8 @@ class LoopEngine:
 
     # ---- 진입점 ----
     async def start(self, tenant: str, run_id: str, goal: str, dod: list[dict[str, Any]] | None = None,
-                    tool_names: list[str] | None = None, pre_events: list[tuple[str, dict[str, Any]]] | None = None) -> Outcome:
+                    tool_names: list[str] | None = None, pre_events: list[tuple[str, dict[str, Any]]] | None = None,
+                    requester: str | None = None) -> Outcome:
         self.store.create_run(tenant, run_id, goal)
         try:
             plan = await self.planner.plan(tenant, goal)                                   # PLAN
@@ -64,7 +65,7 @@ class LoopEngine:
             state = {"run_id": run_id, "tenant": tenant, "goal": goal, "plan": plan, "dod": [], "turns": 0, "llm_calls": 0,
                      "usage": {"input": 0, "output": 0}, "cost_usd": "0", "messages": []}
             return self._finish(state, al_exit.ExitDecision(al_exit.POLICY_VIOLATION, str(exc)))
-        state = {"run_id": run_id, "tenant": tenant, "goal": goal, "plan": plan, "dod": dod or plan.get("dod", []),
+        state = {"run_id": run_id, "tenant": tenant, "requester": requester, "goal": goal, "plan": plan, "dod": dod or plan.get("dod", []),
                  "tools": tool_names or sorted(self.tools), "turns": 0, "llm_calls": 0, "usage": {"input": 0, "output": 0},
                  "cost_usd": "0", "started_at": self.clock(), "recent_calls": [], "ctx": {}, "approved": [], "verify_failures": 0,
                  "messages": [{"role": "system", "content": self._system(plan, dod or plan.get("dod", []))},
@@ -241,9 +242,20 @@ class LoopEngine:
     def _pending(self, state: dict[str, Any], calls: list[dict[str, Any]], reasons: list[str], all_calls: list[dict[str, Any]] | None = None) -> Outcome:
         prev = state.get("pending") or {}
         state["pending"] = {"calls": calls, "reasons": reasons, "all_calls": all_calls or prev.get("all_calls", calls),
-                            "since": prev.get("since", self.clock())}
+                            "since": prev.get("since", self.clock()), "approval_id": prev.get("approval_id")}
         decision = al_exit.ExitDecision(al_exit.HITL_PENDING, "; ".join(reasons))
         return Outcome(decision, self._finish(state, decision, final=False).result, pending=calls)
+
+    def approval_filed(self, tenant: str, run_id: str, approval_id: str) -> None:
+        """승인함 요청 id 를 대기 상태에 묶는다 — 승인은 이 요청의 결정으로만 받는다."""
+        _, state = self.store.latest_checkpoint(tenant, run_id)
+        state["pending"]["approval_id"] = approval_id
+        self.store.checkpoint(tenant, run_id, "hitl", state)
+
+    def fail_pending(self, tenant: str, run_id: str, detail: str) -> Outcome:
+        _, state = self.store.latest_checkpoint(tenant, run_id)
+        state.pop("pending", None)
+        return self._finish(state, al_exit.ExitDecision(al_exit.ERROR, detail))
 
     def _finish(self, state: dict[str, Any], d: al_exit.ExitDecision, final: bool = True) -> Outcome:
         run_id, tenant = state["run_id"], state["tenant"]

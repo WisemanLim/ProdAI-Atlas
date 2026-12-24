@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from atlas_agent_core import otel, secrets
+from atlas_agent_core.tenancy import current_tenant
 
 TRANSPORT: httpx.AsyncBaseTransport | None = None   # 시험용
 
@@ -86,7 +87,7 @@ async def alias_stats(name: str, version: int | None = None) -> list[dict[str, A
 
 async def ev_run(suite: dict[str, Any]) -> dict[str, Any]:
     async with client(600) as c:
-        res = await c.post(ev_url() + "/v1/runs", content=json.dumps(suite), headers=otel.inject({"content-type": "application/json"}))
+        res = await c.post(ev_url() + "/v1/runs", params={"tenant": current_tenant.get()}, content=json.dumps(suite), headers=otel.inject({"content-type": "application/json"}))
     if res.status_code >= 400:
         raise RuntimeError(f"EV run {res.status_code}: {res.text[:300]}")
     return res.json()
@@ -94,7 +95,7 @@ async def ev_run(suite: dict[str, Any]) -> dict[str, Any]:
 
 async def ev_diff(base: str, new: str) -> dict[str, Any]:
     async with client() as c:
-        res = await c.get(f"{ev_url()}/v1/runs/{base}/diff/{new}")
+        res = await c.get(f"{ev_url()}/v1/runs/{base}/diff/{new}", params={"tenant": current_tenant.get()})
     res.raise_for_status()
     return res.json()
 

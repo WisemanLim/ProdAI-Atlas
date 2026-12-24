@@ -13,16 +13,17 @@ import os
 from collections import defaultdict
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from atlas_agent_core import otel
+from atlas_agent_core.tenancy import adopt_tenant, current_tenant, tenant_scope
 from units.ev import judge as J
 from units.ev import stats
-from units.ev.store import IN_REVIEW
+from units.ev.store import IN_REVIEW, EvStore
 
 log = logging.getLogger("atlas.ev")
-router = APIRouter(prefix="/v1", tags=["judge", "scores"])
+router = APIRouter(prefix="/v1", tags=["judge", "scores"], dependencies=[Depends(tenant_scope("ev"))])
 CANDIDATES = "online-candidates"      # 저점 trace·부정 피드백이 모이는 기본 골든셋 (EV-SCORE-07)
 
 
@@ -232,7 +233,7 @@ class RuleIn(BaseModel):
     sample_rate: float = Field(0.1, gt=0, le=1)
     judge: str
     dataset: str | None = CANDIDATES
-    tenant: str = "default"
+    tenant: str | None = None
     enabled: bool = True
 
 
@@ -243,8 +244,9 @@ def rule_view(r) -> dict[str, Any]:
 
 @router.post("/online-rules", status_code=201)
 async def create_rule(body: RuleIn):
+    adopt_tenant(body.tenant)
     need_judge(body.judge)
-    return rule_view(E().store().add_rule(**body.model_dump()))
+    return rule_view(E().store().add_rule(**body.model_dump(exclude={"tenant"})))
 
 
 @router.get("/online-rules")
@@ -257,14 +259,14 @@ def sampled(trace_id: str, rate: float) -> bool:
     return int(hashlib.sha256(trace_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF < rate
 
 
-async def candidate(trace_id: str, dataset: str, tenant: str, tags: list[str]) -> str | None:
+async def candidate(trace_id: str, dataset: str, tags: list[str]) -> str | None:
     """저점·부정 trace → 골든셋 후보(in_review). 데이터셋이 없으면 만든다. 이미 있는 trace 면 건너뛴다."""
     ev = E()
     d = ev.store().dataset(dataset) or ev.store().create_dataset(dataset, "온라인 저점·부정 피드백 trace 후보 (EV-SCORE-07)", None)
     if any(i.source_trace_id == trace_id for i in ev.store().items(d.id)):
         return None
     try:
-        item = await ev.from_trace(dataset, ev.FromTrace(trace_id=trace_id, tags=tags), tenant)
+        item = await ev.from_trace(dataset, ev.FromTrace(trace_id=trace_id, tags=tags))
     except HTTPException as exc:
         log.info("후보 생성 건너뜀 trace=%s: %s", trace_id, exc.detail)
         return None
@@ -275,10 +277,10 @@ async def run_rule(rule) -> dict[str, Any]:
     ev = E()
     j = need_judge(rule.judge)
     ob = os.environ.get("ATLAS_OB_URL", "http://agent-ob:8000").rstrip("/")
-    seen = {r.trace_id for r in ev.store().scores(scorer=f"judge:{j.name}", source="online", tenant=rule.tenant)}
+    seen = {r.trace_id for r in ev.store().scores(scorer=f"judge:{j.name}", source="online")}
     out = {"rule": rule.id, "fetched": 0, "sampled": 0, "scored": 0, "failed": 0, "candidates": []}
     async with ev.http_client(60) as c:
-        res = await c.get(f"{ob}/v1/traces", params={"q": rule.filter, "since": 86400, "limit": 200}, headers=otel.inject({}))
+        res = await c.get(f"{ob}/v1/traces", params={"tenant": rule.tenant, "q": rule.filter, "since": 86400, "limit": 200}, headers=otel.inject({}))
         res.raise_for_status()
         traces = res.json().get("items", [])
         out["fetched"] = len(traces)
@@ -288,18 +290,18 @@ async def run_rule(rule) -> dict[str, Any]:
             if not tid or tid in seen or not sampled(tid, rule.sample_rate):
                 continue
             out["sampled"] += 1
-            io = await c.get(f"{ob}/v1/traces/{tid}/io", headers=otel.inject({}))
+            io = await c.get(f"{ob}/v1/traces/{tid}/io", params={"tenant": rule.tenant}, headers=otel.inject({}))
             if io.status_code != 200 or not io.json().get("captured"):
                 continue
             body = io.json()
             g = await J.binary(c, j, body.get("output"), body.get("input"), None, "eval_run:online")
-            rows.append({"tenant": rule.tenant, "source": "online", "trace_id": tid, "scorer": f"judge:{j.name}", "judge_version": j.version,
+            rows.append({"source": "online", "trace_id": tid, "scorer": f"judge:{j.name}", "judge_version": j.version,
                          "value": g["score"], "passed": g["passed"], "critique": g["critique"],
                          "payload": {"input": body.get("input"), "output": body.get("output")}})
             out["scored"] += 1
             if not g["passed"]:
                 out["failed"] += 1
-                if rule.dataset and (cid := await candidate(tid, rule.dataset, rule.tenant, ["online-low-score", f"judge:{j.name}"])):
+                if rule.dataset and (cid := await candidate(tid, rule.dataset, ["online-low-score", f"judge:{j.name}"])):
                     out["candidates"].append(cid)
     ev.store().add_scores(rows)
     ev.store().touch_rule(rule.id)
@@ -318,9 +320,11 @@ async def online_loop(interval_s: float = 60.0) -> None:
     """활성 규칙을 주기 실행한다 (프로세스 수명 동안). 실패는 기록만."""
     while True:
         await asyncio.sleep(interval_s)
-        for r in E().store().rules(enabled_only=True):
+        for r in EvStore(E().agent.resources["engine"], None).rules(enabled_only=True):
+            current_tenant.set(r.tenant)
             try:
-                await run_rule(r)
+                with otel.tracer().start_as_current_span("evaluate online_rule", attributes={"atlas.tenant": r.tenant}):
+                    await run_rule(r)
             except Exception as exc:  # noqa: BLE001
                 log.warning("online rule %s 실패: %s", r.id, exc)
 
@@ -330,7 +334,7 @@ class FeedbackIn(BaseModel):
     name: str = "user"
     value: float | str
     comment: str | None = None
-    tenant: str = "default"
+    tenant: str | None = None
     dataset: str | None = CANDIDATES
 
 
@@ -340,8 +344,9 @@ async def feedback(body: FeedbackIn):
     v = {"up": 1.0, "down": 0.0, "thumbs_up": 1.0, "thumbs_down": 0.0}.get(str(body.value).lower()) if isinstance(body.value, str) else float(body.value)
     if v is None:
         raise HTTPException(422, "value = 숫자 또는 up|down")
+    adopt_tenant(body.tenant)
     negative = v <= 0 or (body.name == "stars" and v <= 2)
-    E().store().add_scores([{"tenant": body.tenant, "source": "feedback", "trace_id": body.trace_id, "scorer": f"feedback:{body.name}",
+    E().store().add_scores([{"source": "feedback", "trace_id": body.trace_id, "scorer": f"feedback:{body.name}",
                              "value": v, "passed": not negative, "critique": body.comment}])
-    cid = await candidate(body.trace_id, body.dataset, body.tenant, ["user-feedback"]) if negative and body.dataset else None
+    cid = await candidate(body.trace_id, body.dataset, ["user-feedback"]) if negative and body.dataset else None
     return {"trace_id": body.trace_id, "value": v, "negative": negative, "candidate_item": cid, "candidate_status": IN_REVIEW if cid else None}

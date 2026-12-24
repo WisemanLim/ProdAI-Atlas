@@ -48,6 +48,8 @@ services:
       ATLAS_SMTP_ADDR: ${ATLAS_SMTP_ADDR:-mailpit:1025}
       ATLAS_SMTP_FROM: ${ATLAS_SMTP_FROM:-atlas@localhost}
       ATLAS_NOTIFY_ALLOW_HOSTS: ${ATLAS_NOTIFY_ALLOW_HOSTS:-}   # 사설 주소 webhook 허용 호스트 (그 외 https·공인 주소만)
+      # 배포 endpoint 로 내부 주소를 써도 되는 호스트 — 기본 제공 에이전트 + 운영자가 추가한 것. 그 외는 공인 주소만 (SSRF 차단)
+      ATLAS_DEPLOY_ALLOW_HOSTS: agent-al-plan,agent-al-run,agent-mcp-reg,agent-gr,agent-ob,agent-ev,agent-bl,agent-mat,agent-kb,agent-sbx,agent-mcp-sys,agent-mkt,agent-rpt,agent-mcp-gw,agent-ma-orch,agent-ma-merge,agent-ma-res,agent-ma-cr,agent-ma-anl,${ATLAS_DEPLOY_ALLOW_HOSTS:-}
       ATLAS_RPT_INGEST_URL: http://agent-rpt:8000/v1/ingest/events   # X-RPT 수집 — 모든 PLT·GW 이벤트를 서명 전달 (내부 1st-party, 규칙 불필요)
     ports: ["${BIND_HOST:-127.0.0.1}:${MANAGER_PORT:-8080}:8080"]
     volumes: ["managerdata:/app/data"]

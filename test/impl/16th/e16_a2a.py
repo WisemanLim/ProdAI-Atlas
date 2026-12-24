@@ -37,6 +37,18 @@ async def tok():
 cl = a2a_client.A2AClient(M, tok)
 
 
+async def inbox_approve(task_id):
+    """승인함에서 결정한다. oidc 는 런을 시작한 키가 승인할 수 없어 승인자 키를 따로 만든다 (4-eyes)."""
+    head = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
+    async with httpx.AsyncClient(base_url=M, timeout=30, headers=head) as h:
+        ap = next(a for a in (await h.get("/api/v1/approvals", params={"status": "pending"})).json()["items"] if a["sourceRef"] == task_id)
+        who = {}
+        if TOKEN:
+            k = (await h.post("/api/v1/orgs/default/apikeys", json={"name": f"e16-approver-{task_id[:8]}", "scopes": "svc", "expiresInDays": 1})).json()
+            who = {"Authorization": f"Bearer {k['key']}"}
+        (await h.post(f"/api/v1/approvals/{ap['id']}/decision", json={"decision": "approve", "reason": "e16"}, headers=who)).raise_for_status()
+
+
 async def raw_rpc(agent_id, method, params):
     return await cl._rpc(agent_id, method, params)
 
@@ -122,10 +134,19 @@ async def main():
         await asyncio.sleep(0.5)
     check("E16-05", (a["reason"], task["status"]["state"] if isinstance(task, dict) and "status" in task else None), ("submitted", "TASK_STATE_COMPLETED"))
 
-    # E16-06 INPUT_REQUIRED 되묻기 → 같은 taskId 로 재개 (HITL 승인)
+    # E16-06 INPUT_REQUIRED 되묻기 → 직접 승인은 무시(계속 대기) → 승인함 결정으로 같은 taskId 재개 (HITL 승인)
     h = await cl.delegate({"goal": "atlas_delete_all 로 저장소를 정리한다"}, agent=run["agentId"], timeout=60)
     h2 = await cl.resume(run["agentId"], h["taskId"], {"approval": "approve"}) if h["state"] == "TASK_STATE_INPUT_REQUIRED" else {}
-    check("E16-06", (h["state"], h2.get("state"), (h2.get("output") or {}).get("reason")), ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "END_TURN"))
+    await inbox_approve(h["taskId"])
+    h3 = {}
+    for _ in range(60):
+        h3 = await cl.get(run["agentId"], h["taskId"])
+        if h3.get("status", {}).get("state") in a2a_client.TERMINAL:
+            break
+        await asyncio.sleep(0.5)
+    res = ((h3.get("artifacts") or [{}])[0].get("parts") or [{}])[0].get("data", {})
+    check("E16-06", (h["state"], h2.get("state"), h3.get("status", {}).get("state"), res.get("reason")),
+          ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "END_TURN"))
 
     # E16-07 마감 초과 → CancelTask → 구조화 실패
     c = await cl.delegate({"goal": "never-finish atlas_echo", "budget": {"max_turns": 25}}, agent=run["agentId"], timeout=0.05)  # mock 루프는 수백 ms — 그보다 짧은 마감

@@ -91,7 +91,7 @@ export function App() {
         {route.section === "econ" && <Econ />}
         {route.section === "guard" && <Guard route={route} />}
         {route.section === "traces" && <Traces route={route} open={(id) => navigate({ id })} />}
-        {route.section === "evals" && <Evals />}
+        {route.section === "evals" && <Evals route={route} />}
         {route.section === "a2a" && <A2A />}
         {route.section === "bl" && <BitterLesson confirm={confirmMutation} />}
         {route.section === "mat" && <Maturity route={route} />}

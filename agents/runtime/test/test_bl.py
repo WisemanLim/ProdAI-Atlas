@@ -325,3 +325,22 @@ def test_best_of_n_and_curve(fx):
     assert c.post("/v1/compute/best-of-n", json={"model": "x", "messages": msgs, "verifier": {"type": "magic"}}).status_code == 422
     cv = c.post("/v1/compute/curve", json={"suite": SUITE, "efforts": ["low", "medium", "high"]}).json()
     assert cv["recommended"]["effort"] == "low" and [p["effort"] for p in cv["frontier"]] == ["low"]
+
+
+def test_shared_routes_change_only_for_platform_admin(fx, manager):
+    c, gw, _ = fx
+    before = copy.deepcopy(gw.ov)
+    operator, admin = manager.identity("bl", "acme"), manager.identity("bl", "default", "platform:admin", sub="root")
+    flag = {"enabled": False, "reason": "시험용", "introduced_for": "m", "removal_condition": "시험 후", "by": "someone-else"}
+    calls = [("POST", "/v1/aliases/chat-default/rollback", {"version": 0, "by": "root"}), ("POST", "/v1/models/eol/scan", {}),
+             ("POST", "/v1/models/mock-chat-small/candidate", {"alias": "chat-default", "suites": [SUITE]}),
+             *[("POST", f"/v1/candidates/x/{p}", {}) for p in ("evaluate", "canary", "canary/advance", "promote", "rollback")],
+             ("POST", "/v1/prompts/shared.p", {"template": "x"}), ("POST", "/v1/prompts/shared.p/labels/staging", {"version": 1}),
+             ("PUT", "/v1/flags/harness.tenancy.enabled", flag)]
+    for h in (operator, {}, manager.identity("ev", "default", "platform:admin")):       # 운영자 · 신원 없음 · 다른 서비스용 신원
+        for method, path, body in calls:
+            assert c.request(method, path, json=body, headers=h).status_code in (401, 403), (path, h)
+    assert gw.ov == before
+    assert c.get("/v1/aliases", headers=operator).status_code == 200                     # 조회는 그대로
+    assert c.put("/v1/flags/harness.tenancy.enabled", json=flag, headers=admin).status_code == 200
+    assert c.get("/v1/audit", params={"target": "flag:harness.tenancy.enabled"}).json()["items"][0]["actor"] == "root"

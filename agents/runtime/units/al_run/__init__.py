@@ -1,24 +1,28 @@
 """AL-RUN Loop Runtime — 'The loop turns an LLM call into an agent.' (FR-AL-RUN, 단위 AL-ACT·OBS·REF·EXIT 를 합성)
 
 A2A skill loop.run(goal, dod?, budget?, tools?, permission_mode?) · loop.resume(run_id, checkpoint?, approval?).
-HITL 승인은 같은 Task 에 data {"approval": "approve"|"deny"|"abort", "edited_arguments"?} 를 보내 재개한다.
+HITL 응답은 같은 Task 에 data {"approval": "approve"|"deny"|"abort", "edited_arguments"?} 를 보낸다.
 승인 대기에 들어가면 Manager 통합 승인함(POST /api/v1/approvals)에 요청을 올린다 — 승인자의 결정이 같은 Task 로 돌아온다 (FR-X-HITL-01).
+Manager 가 있으면 approve 는 그 요청의 결정(Manager 서명 토큰 sub=approval:{id})만 받는다. 거부·중단은 요청자도 할 수 있다. Manager 없는 단독 실행은 직접 승인.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
 import httpx
+import jwt
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from opentelemetry import trace
 
 from atlas_agent_core import AgentSpec, InputRequired, Skill, TaskContext, prompts
 from atlas_agent_core.a2a_client import TokenProvider
+from atlas_agent_core.tenancy import manager_claims
 from units import al_exit, mcp_sel
 from units.al_act import BUILTINS, ActConfig
 from units.al_run import clients
@@ -27,6 +31,7 @@ from units.al_run.store import LoopStore
 from units.mcp_host import McpHost
 
 MANIFEST = Path(__file__).with_name("atlas-agent.json")
+log = logging.getLogger("atlas.al_run")
 TERMINAL = {"success", "truncated", "aborted", "blocked", "failed"}
 
 # 테스트·확장에서 교체할 수 있는 구성 요소
@@ -91,32 +96,58 @@ async def attach_mcp(engine: LoopEngine, tenant: str, goal: str | None) -> tuple
 
 
 _http = httpx.AsyncClient      # Manager 호출 클라이언트 (시험에서 교체)
-_requested: set[tuple[str, str, tuple[str, ...]]] = set()   # (tenant, task, call ids) — 같은 대기를 두 번 올리지 않는다
+FILE_BACKOFF_S = (0.5, 2.0)     # 승인함 등록 재시도 간격
 
 
 def _manager() -> tuple[str, dict[str, Any]]:
     return agent.resources.get("manager_url") or os.environ.get("ATLAS_MANAGER_URL", ""), agent.resources.get("registration") or {}
 
 
-async def _mgr_post(path: str, tenant: str, body: dict[str, Any]) -> dict[str, Any] | None:
+async def _mgr_post(path: str, tenant: str, body: dict[str, Any]) -> dict[str, Any]:
     mgr, reg = _manager()
-    if not mgr or not reg.get("agent_id"):
-        return None
-    try:
-        tok = await TokenProvider(mgr, os.environ.get("ATLAS_MANAGER_TOKEN"), reg)()
-        async with _http(timeout=5.0) as c:
-            res = await c.post(f"{mgr.rstrip('/')}{path}", json=body, params={"org": tenant}, headers={"Authorization": f"Bearer {tok}"} if tok else {})
-        res.raise_for_status()
-        return res.json()
-    except (httpx.HTTPError, ValueError):
-        return None
+    tok = await TokenProvider(mgr, os.environ.get("ATLAS_MANAGER_TOKEN"), reg)()
+    async with _http(timeout=5.0) as c:
+        res = await c.post(f"{mgr.rstrip('/')}{path}", json=body, params={"org": tenant}, headers={"Authorization": f"Bearer {tok}"} if tok else {})
+    res.raise_for_status()
+    return res.json()
 
 
 async def withdraw_approvals(ctx: TaskContext) -> None:
-    """같은 Task 로 직접 응답이 와서 재개되면 승인함의 대기 요청을 거둔다(승인함 결정이면 이미 pending 아님 → no-op)."""
-    _, reg = _manager()
-    if reg.get("agent_id"):
-        await _mgr_post("/api/v1/approvals/withdraw", ctx.tenant, {"sourceRef": ctx.task_id, "agentId": reg["agent_id"]})
+    """같은 Task 로 직접 거부·중단이 오면 승인함의 대기 요청을 거둔다(승인함 결정이면 이미 pending 아님 → no-op)."""
+    mgr, reg = _manager()
+    if mgr and reg.get("agent_id"):
+        try:
+            await _mgr_post("/api/v1/approvals/withdraw", ctx.tenant, {"sourceRef": ctx.task_id, "agentId": reg["agent_id"]})
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("승인 요청 회수 실패 task=%s: %s", ctx.task_id, exc)   # 런은 이미 끝난다 — 요청은 만료로 닫힌다
+
+
+async def _caller(ctx: TaskContext) -> dict[str, Any]:
+    """이 메시지를 보낸 주체 — Manager 가 서명한 토큰의 클레임(없거나 틀리면 빈 dict)."""
+    scheme, _, token = ctx.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return {}
+    try:
+        claims = await manager_claims(token.strip())
+    except jwt.PyJWTError:
+        return {}
+    return claims if claims.get("atlas_org") == ctx.tenant else {}
+
+
+async def human_decision(ctx: TaskContext, run_id: str, decision: str | None, checkpoint: int | None = None) -> str | None:
+    """받아들일 HITL 결정. 승인은 이 대기에 올린 요청의 승인함 결정만 — 런 요청자가 스스로 승인할 수 없다."""
+    if decision in ("deny", "abort"):
+        await withdraw_approvals(ctx)
+    if decision != "approve" or not _manager()[0]:
+        return decision
+    cp = LoopStore(agent.resources["engine"]).latest_checkpoint(ctx.tenant, run_id, checkpoint)
+    filed = ((cp[1].get("pending") if cp else None) or {}).get("approval_id")
+    caller = await _caller(ctx) if filed else {}
+    if caller.get("sub") == f"approval:{filed}" and f"agent:{_manager()[1].get('agent_id')}" in caller["aud"]:
+        return decision
+    trace.get_current_span().add_event("security.approval_ignored", {"run_id": run_id})
+    log.warning("승인함을 거치지 않은 승인 무시 tenant=%s run=%s", ctx.tenant, run_id)
+    return None
 
 
 def action_preview(calls: list[dict[str, Any]]) -> dict[str, Any]:
@@ -133,15 +164,13 @@ def action_preview(calls: list[dict[str, Any]]) -> dict[str, Any]:
     return {"human_summary": summary, "structured_args": [{"tool": c["tool"], "arguments": args(c)} for c in calls]}
 
 
-async def request_approval(ctx: TaskContext, outcome: Outcome) -> str | None:
-    """승인 대기를 Manager 승인함에 올린다(실패해도 A2A INPUT_REQUIRED 경로는 그대로)."""
+async def request_approval(ctx: TaskContext, outcome: Outcome, requester: str | None) -> str:
+    """승인 대기를 Manager 승인함에 올리고 요청 id 를 돌려준다. 실패하면 RuntimeError — 아무도 볼 수 없는 승인을 기다리지 않는다."""
     calls = outcome.result.get("pending_approval", [])
-    mgr, reg = _manager()
-    key = (ctx.tenant, ctx.task_id, tuple(c["id"] for c in calls))
-    if not calls or not mgr or not reg.get("agent_id") or key in _requested:
-        return None
+    _, reg = _manager()
     span = trace.get_current_span().get_span_context()
-    body = {"source": "loop", "sourceRef": ctx.task_id, "agentId": reg["agent_id"], "unitId": "AL-RUN",
+    body = {"source": "loop", "sourceRef": ctx.task_id, "unitId": "AL-RUN",
+            "requester": requester or "",
             "action": ", ".join(c["tool"] for c in calls), "riskLevel": "high",
             "payload": {"run_id": outcome.result.get("run_id"), "calls": calls, "reason": outcome.decision.detail,
                         "arguments": calls[0].get("arguments") if len(calls) == 1 else None,
@@ -149,21 +178,36 @@ async def request_approval(ctx: TaskContext, outcome: Outcome) -> str | None:
                         "action_preview": action_preview(calls)},
             "traceId": format(span.trace_id, "032x") if span.trace_id else "",
             "expiresInS": int(al_exit.ExitConfig().hitl_timeout_s)}
-    out = await _mgr_post("/api/v1/approvals", ctx.tenant, body)
-    if out:
-        _requested.add(key)
-    return (out or {}).get("id")
+    for wait in (*FILE_BACKOFF_S, None):
+        try:
+            if not reg.get("agent_id"):
+                raise ValueError("Manager 에 아직 등록되지 않음")
+            return str((await _mgr_post("/api/v1/approvals", ctx.tenant, {**body, "agentId": reg["agent_id"]}))["id"])
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else ""
+            if wait is None or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500):   # 4xx 는 다시 보내도 같다
+                raise RuntimeError(f"승인 요청 등록 실패: {exc} {detail}".strip()) from exc
+            await asyncio.sleep(wait)
+    raise AssertionError("unreachable")
 
 
-async def _settle_async(ctx: TaskContext, outcome: Outcome) -> dict[str, Any]:
-    if outcome.decision.reason == al_exit.HITL_PENDING and (aid := await request_approval(ctx, outcome)):
-        outcome.result["approval_id"] = aid
+async def _settle_async(ctx: TaskContext, engine: LoopEngine, outcome: Outcome) -> dict[str, Any]:
+    run_id = outcome.result.get("run_id")
+    if outcome.decision.reason == al_exit.HITL_PENDING and _manager()[0]:
+        _, state = engine.store.latest_checkpoint(ctx.tenant, run_id)
+        if not state["pending"].get("approval_id"):          # 같은 대기를 두 번 올리지 않는다 (재시작·재응답 포함)
+            try:
+                engine.approval_filed(ctx.tenant, run_id, await request_approval(ctx, outcome, state.get("requester")))
+            except RuntimeError as exc:
+                return _settle(engine.fail_pending(ctx.tenant, run_id, str(exc)))
     return _settle(outcome)
 
 
 def _settle(outcome: Outcome) -> dict[str, Any]:
     if outcome.decision.reason == al_exit.HITL_PENDING:
-        raise InputRequired("승인 필요 — data {\"approval\": \"approve\"|\"deny\"|\"abort\"} 로 응답: "
+        how = "Manager 승인함에서 결정 (거부·중단은 data {\"approval\": \"deny\"|\"abort\"})" if _manager()[0] \
+            else "data {\"approval\": \"approve\"|\"deny\"|\"abort\"} 로 응답"
+        raise InputRequired(f"승인 필요 — {how}: "
                             + json.dumps(outcome.result.get("pending_approval", []), ensure_ascii=False))
     if outcome.decision.reason == al_exit.ERROR:
         raise RuntimeError(outcome.decision.detail)
@@ -176,10 +220,9 @@ async def run(ctx: TaskContext) -> dict[str, Any]:
         approval = ctx.data.get("approval") or ctx.text.strip().lower() or None
         engine = build_engine(tenant=ctx.tenant)
         await attach_mcp(engine, ctx.tenant, None)
-        if approval:
-            await withdraw_approvals(ctx)
-        return await _settle_async(ctx, await engine.resume(ctx.tenant, ctx.task_id, decision=approval,
-                                                            edited_arguments=ctx.data.get("edited_arguments")))
+        decision = await human_decision(ctx, ctx.task_id, approval)
+        return await _settle_async(ctx, engine, await engine.resume(ctx.tenant, ctx.task_id, decision=decision,
+                                                                    edited_arguments=ctx.data.get("edited_arguments")))
     goal = (ctx.data.get("goal") or ctx.text).strip()
     if not goal:
         raise InputRequired("실행할 목표(goal)를 text 또는 data.goal 로 보내세요")
@@ -191,19 +234,21 @@ async def run(ctx: TaskContext) -> dict[str, Any]:
         events = [*events, ("harness", {"max_turns": hb.get("max_turns"), "tools": h.get("tools")})]
         if h.get("tools"):
             names = [n for n in (names or [t.name for t in BUILTINS]) if n in set(h["tools"]) or n in ("search_tools", "load_tools")]
-    return await _settle_async(ctx, await engine.start(ctx.tenant, ctx.task_id, goal, dod=ctx.data.get("dod"),
-                                                       tool_names=ctx.data.get("tools") or names, pre_events=events))
+    return await _settle_async(ctx, engine, await engine.start(ctx.tenant, ctx.task_id, goal, dod=ctx.data.get("dod"), pre_events=events,
+                                                               tool_names=ctx.data.get("tools") or names, requester=(await _caller(ctx)).get("sub")))
 
 
 async def resume(ctx: TaskContext) -> dict[str, Any]:
-    run_id = ctx.data.get("run_id")
+    first = next((p["data"] for p in (ctx.history[0]["parts"] if ctx.history else []) if isinstance(p.get("data"), dict)), {})
+    run_id = ctx.data.get("run_id") or first.get("run_id")   # 승인함 결정은 이 Task 로 돌아오고 run_id 를 모른다
     if not run_id:
         raise InputRequired("run_id 가 필요합니다")
     engine = build_engine(tenant=ctx.tenant)
     await attach_mcp(engine, ctx.tenant, None)
     try:
-        return _settle(await engine.resume(ctx.tenant, run_id, decision=ctx.data.get("approval"),
-                                           checkpoint=ctx.data.get("checkpoint")))
+        decision = await human_decision(ctx, run_id, ctx.data.get("approval"), ctx.data.get("checkpoint"))
+        return await _settle_async(ctx, engine, await engine.resume(ctx.tenant, run_id, decision=decision, checkpoint=ctx.data.get("checkpoint"),
+                                                                    edited_arguments=ctx.data.get("edited_arguments")))
     except KeyError as exc:
         raise ValueError(f"run {run_id} 체크포인트 없음") from exc
 

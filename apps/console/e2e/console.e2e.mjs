@@ -61,13 +61,13 @@ try {
   await page.locator(".timeline .ev-exit").waitFor({ timeout: 30000 });
   check("E11-07 UI 에서 런 실행 → 이벤트 타임라인", /\/runs\/[0-9a-f-]{36}$/.test(page.url()), page.url());
 
-  // HITL 승인
+  // HITL — 시작한 사람은 런 화면에서 승인할 수 없고 승인함으로 간다
   await page.getByLabel("새 목표").fill("atlas_delete_all 로 정리");
   await page.getByRole("button", { name: "실행" }).click();
   await page.getByRole("group", { name: "사람 승인" }).waitFor({ timeout: 30000 });
-  await page.getByRole("button", { name: "승인", exact: true }).click();
-  await page.getByText("END_TURN").first().waitFor({ timeout: 30000 });
-  check("E11-08 HITL 대기 → 승인 → 완료", true);
+  await page.getByRole("link", { name: "승인함에서 결정" }).click();
+  await page.getByText("atlas_delete_all").first().waitFor({ timeout: 30000 });
+  check("E11-08 HITL 대기 → 승인함", page.url().endsWith("/inbox"), page.url());
 
   // trace 검색 → 워터폴
   await page.getByRole("navigation", { name: "섹션" }).getByRole("button", { name: "08 관측" }).click();

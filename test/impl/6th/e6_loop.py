@@ -67,8 +67,27 @@ core = [k for k in kinds if k in ("plan", "tool_call", "observation", "reflect",
 check("E6-08", core, ["plan", "tool_call", "observation", "reflect", "reflect", "exit"])
 
 h1 = proxy(aid, {"goal": "atlas_delete_all 로 저장소를 정리한다"})
-h2 = proxy(aid, {"approval": "approve"}, task_id=h1["id"])
-check("E6-04", (h1["status"]["state"], h2["status"]["state"], result(h2).get("reason")), ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "END_TURN"))
+h2 = proxy(aid, {"approval": "approve"}, task_id=h1["id"])   # 요청자의 직접 승인은 무시된다 → 승인함에서 다른 주체가 결정
+
+
+def pj(url, body, headers=None):
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"content-type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.load(resp)
+
+
+ap = next(a for a in gj(f"{M}/api/v1/approvals?status=pending")["items"] if a["sourceRef"] == h1["id"])
+who = {}
+if MODE == "prod":   # 4-eyes — 런을 시작한 키는 승인할 수 없다
+    who = {"Authorization": "Bearer " + pj(f"{M}/api/v1/orgs/default/apikeys", {"name": f"e6-approver-{secrets.token_hex(3)}", "scopes": "svc", "expiresInDays": 1})["key"]}
+pj(f"{M}/api/v1/approvals/{ap['id']}/decision", {"decision": "approve", "reason": "e6"}, who)
+h3 = {}
+for _ in range(30):
+    h3 = gj(f"{R}/runs/{h1['id']}")
+    if h3["status"] not in ("pending", "running"):
+        break
+    time.sleep(1)
+check("E6-04", (h1["status"]["state"], h2["status"]["state"], h3.get("reason")), ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_INPUT_REQUIRED", "END_TURN"))
 
 lp = proxy(aid, {"goal": "repeat-forever atlas_echo"})
 lsse = urllib.request.urlopen(f"{R}/runs/{lp['id']}/events?follow=false", timeout=10).read().decode()

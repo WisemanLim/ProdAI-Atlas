@@ -36,11 +36,38 @@ type approvalRequest struct {
 	TraceID    string         `json:"traceId"`
 	ExpiresInS int            `json:"expiresInS"`
 	Project    string         `json:"project"`
+	Requester  string         `json:"requester"` // 런을 시작한 주체 — 에이전트가 검증한 토큰의 sub (에이전트 주체만 지정 가능)
 }
 
 func payloadHash(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
+}
+
+// approvalAgent 는 org 의 승인 요청을 다룰 수 있는 에이전트를 찾는다: 자기 조직의 에이전트, 또는 플랫폼 공용 에이전트(다른 조직의 런도 처리).
+func (s *Server) approvalAgent(c *gin.Context, id, org, denied string) (store.Agent, bool) {
+	p := principal(c)
+	q := s.DB.WithContext(c).Where("id = ?", id)
+	if !p.PlatformAdmin && !(p.Kind == "agent" && sliceHas(p.Scopes, SharedAgentScope)) {
+		q = q.Where("org_id = ?", org)
+	}
+	var a store.Agent
+	if q.First(&a).Error != nil {
+		fail(c, http.StatusNotFound, "not_found", "에이전트 없음", nil)
+		return a, false
+	}
+	if p.Kind == "agent" && p.Sub != "agent:"+a.ID {
+		fail(c, http.StatusForbidden, "forbidden", denied, nil)
+		return a, false
+	} else if p.Kind != "agent" && !s.require(c, "invoke", projObj(org, a.Project)) {
+		return a, false
+	}
+	if a.OrgID != org && s.authOn() { // 없는·정지된 조직의 승인함에 넣으면 아무도 결정할 수 없다
+		if _, ok := s.orgGuard(c, org); !ok {
+			return a, false
+		}
+	}
+	return a, true
 }
 
 // createApproval: 에이전트 주체(자기 토큰) 또는 invoke 권한자가 요청한다.
@@ -54,15 +81,8 @@ func (s *Server) createApproval(c *gin.Context) {
 		r.RiskLevel = "high"
 	}
 	org := orgOf(c)
-	var a store.Agent
-	if err := s.DB.WithContext(c).First(&a, "id = ? AND org_id = ?", r.AgentID, org).Error; err != nil {
-		fail(c, http.StatusNotFound, "not_found", "에이전트 없음", nil)
-		return
-	}
-	if p := principal(c); p.Kind == "agent" && p.Sub != "agent:"+a.ID {
-		fail(c, http.StatusForbidden, "forbidden", "에이전트는 자기 이름으로만 승인 요청", nil)
-		return
-	} else if p.Kind != "agent" && !s.require(c, "invoke", projObj(org, a.Project)) {
+	a, ok := s.approvalAgent(c, r.AgentID, org, "에이전트는 자기 이름으로만 승인 요청")
+	if !ok {
 		return
 	}
 	body, _ := json.Marshal(r.Payload)
@@ -70,10 +90,14 @@ func (s *Server) createApproval(c *gin.Context) {
 	if r.ExpiresInS == 0 {
 		ttl = 24 * time.Hour
 	}
+	requester := firstNonEmpty(principal(c).Sub, "anonymous")
+	if principal(c).Kind == "agent" { // 본인 승인 금지가 에이전트가 아니라 런을 시작한 사람에게 걸리게 한다
+		requester = firstNonEmpty(r.Requester, requester)
+	}
 	now := time.Now().UTC()
 	ap := store.Approval{ID: iam.ULID(), OrgID: org, Project: firstNonEmpty(r.Project, a.Project), Source: firstNonEmpty(r.Source, "loop"), SourceRef: r.SourceRef,
 		AgentID: a.ID, UnitID: firstNonEmpty(r.UnitID, a.UnitID), Action: r.Action, RiskLevel: r.RiskLevel, Payload: string(body), PayloadHash: payloadHash(body),
-		TraceID: r.TraceID, Requester: firstNonEmpty(principal(c).Sub, "anonymous"), Status: "pending", ExpiresAt: now.Add(ttl), CreatedAt: now}
+		TraceID: r.TraceID, Requester: requester, Status: "pending", ExpiresAt: now.Add(ttl), CreatedAt: now}
 	if code, ecode, msg := s.applyApprovalPolicy(s.db(c), &ap, r.Payload); code != 0 { // 정책·미리보기·라우팅 (X-HITL-03·04 · GR-POL-06)
 		s.audit(c, org, "approval.request", "agent:"+a.ID, "denied", nil, nil, map[string]any{"action": ap.Action, "reason": ecode})
 		fail(c, code, ecode, msg, nil)
@@ -116,11 +140,13 @@ func (s *Server) listApprovals(c *gin.Context) {
 
 func (s *Server) getApproval(c *gin.Context) {
 	org := orgOf(c)
-	if !s.require(c, "viewer", orgObj(org)) {
+	p := principal(c)
+	shared := p.Kind == "agent" && sliceHas(p.Scopes, SharedAgentScope) // 공용 에이전트는 자기가 올린 요청만
+	if !shared && !s.require(c, "viewer", orgObj(org)) {
 		return
 	}
 	var ap store.Approval
-	if err := s.DB.WithContext(c).First(&ap, "id = ? AND org_id = ?", c.Param("id"), org).Error; err != nil {
+	if err := s.DB.WithContext(c).First(&ap, "id = ? AND org_id = ?", c.Param("id"), org).Error; err != nil || (shared && p.Sub != "agent:"+ap.AgentID) {
 		fail(c, http.StatusNotFound, "not_found", "승인 요청 없음", nil)
 		return
 	}
@@ -228,6 +254,7 @@ func (s *Server) resumeSource(ctx context.Context, ap store.Approval, decision s
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": uuid.NewString(), "method": "SendMessage", "params": map[string]any{
 		"tenant": ap.OrgID, "message": map[string]any{"role": "ROLE_USER", "messageId": uuid.NewString(), "taskId": ap.SourceRef,
 			"parts": []map[string]any{{"data": data}}}, "configuration": map[string]any{"returnImmediately": true}}})
+	// sub=approval:{id} — 루프는 자기가 올린 요청의 이 토큰이 있는 승인만 받는다(요청자가 같은 Task 에 직접 보낸 승인은 무시)
 	out, err := s.callAgent(ctx, ap.AgentID, ap.OrgID, "dev", "approval:"+ap.ID, body)
 	if err != nil {
 		slog.Warn("approval callback failed", "approval", ap.ID, "err", err)
@@ -251,7 +278,7 @@ func (s *Server) resumeSource(ctx context.Context, ap store.Approval, decision s
 // callAgent 는 Manager 자신이 에이전트를 부른다(테넌트 JWT 부착) — agent-proxy 와 같은 대상 해석.
 func (s *Server) callAgent(ctx context.Context, agentID, org, env, sub string, body []byte) ([]byte, error) {
 	var a store.Agent
-	if err := s.DB.WithContext(ctx).First(&a, "id = ? AND org_id = ?", agentID, org).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&a, "id = ?", agentID).Error; err != nil { // 공용 에이전트는 org 와 다른 조직 소속일 수 있다
 		return nil, err
 	}
 	d, err := pickDeployment(s.DB.WithContext(ctx), agentID, env, sub)
@@ -266,7 +293,7 @@ func (s *Server) callAgent(ctx context.Context, agentID, org, env, sub string, b
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 	}
-	res, err := s.Proxy.Do(req)
+	res, err := s.Agents.Client(agentTimeout).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -305,15 +332,8 @@ func (s *Server) withdrawApprovals(c *gin.Context) {
 		return
 	}
 	org := orgOf(c)
-	var a store.Agent
-	if err := s.DB.WithContext(c).First(&a, "id = ? AND org_id = ?", r.AgentID, org).Error; err != nil {
-		fail(c, http.StatusNotFound, "not_found", "에이전트 없음", nil)
-		return
-	}
-	if p := principal(c); p.Kind == "agent" && p.Sub != "agent:"+a.ID {
-		fail(c, http.StatusForbidden, "forbidden", "자기 요청만 거둘 수 있음", nil)
-		return
-	} else if p.Kind != "agent" && !s.require(c, "invoke", projObj(org, a.Project)) {
+	a, ok := s.approvalAgent(c, r.AgentID, org, "자기 요청만 거둘 수 있음")
+	if !ok {
 		return
 	}
 	var ids []string

@@ -44,6 +44,7 @@ fn main() {
                 .env("ATLAS_LISTEN", format!("127.0.0.1:{port}"))
                 .env("APP_ENV", "desktop")
                 .env("GIN_MODE", "release")
+                .env("ATLAS_DEPLOY_ALLOW_HOSTS", "127.0.0.1,localhost") // 이 PC 에서 띄운 에이전트 등록
                 .env("DB_ENGINE", "sqlite")
                 .env("DATABASE_URL", format!("file:{}", db.display()))
                 .spawn()?;

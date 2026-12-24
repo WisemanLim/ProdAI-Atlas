@@ -95,6 +95,10 @@ def approval_for(task_id, timeout=20):
 def main():
     ags = {a["name"]: a["agentId"] for a in c.get(f"{M}/api/v1/a2a/registry/agents", params={"limit": 50}).json()["items"]}
     run = ags["al-run"]
+    approver = None   # oidc: 런을 시작한 키는 결정할 수 없다 (4-eyes) — 승인자 키를 따로 쓴다
+    if TOKEN:
+        k = c.post(f"{M}/api/v1/orgs/default/apikeys", json={"name": f"e18-approver-{uuid.uuid4().hex[:6]}", "scopes": "svc", "expiresInDays": 1}).json()
+        approver = {"Authorization": f"Bearer {k['key']}"}
 
     # E18-01 루프 HITL → 통합 승인함 등록 (HITL-01): source=loop, sourceRef=A2A taskId, 위험·만료·payload 해시
     ta = send(run, {"goal": "atlas_delete_all 로 정리"})
@@ -115,18 +119,18 @@ def main():
     check("E18-02", (order, crit_only), ([mine[1], mine[3], mine[2], mine[0]], {"critical"}))
 
     # E18-03 수정 후 승인 → 같은 Task 재개 (HITL-01) + 감사 (payload 해시)
-    d = c.post(f"{M}/api/v1/approvals/{ap['id']}/decision", params={"org": "default"},
+    d = c.post(f"{M}/api/v1/approvals/{ap['id']}/decision", params={"org": "default"}, headers=approver,
                json={"decision": "edit", "reason": "범위 축소", "payload": {"arguments": {"scope": "tmp-only"}}}).json()
     done = wait_task(run, ta["id"], {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"})
     ev = httpx.get(f"{M}/svc/alrun/runs/{ta['id']}/events", params={"tenant": "default"}, headers=H, timeout=10).text
-    again = c.post(f"{M}/api/v1/approvals/{ap['id']}/decision", params={"org": "default"}, json={"decision": "approve"})
+    again = c.post(f"{M}/api/v1/approvals/{ap['id']}/decision", params={"org": "default"}, headers=approver, json={"decision": "approve"})
     check("E18-03", (d.get("status"), done.get("status", {}).get("state"), "event: hitl_edit" in ev, again.status_code),
           ("edited", "TASK_STATE_COMPLETED", True, 409))
 
     # E18-04 반려 → 루프 HITL_DENIED 종료, 사유 기록 (HITL-07)
     tb = send(run, {"goal": "atlas_delete_all 로 정리"})
     bp = approval_for(tb["id"])
-    rj = c.post(f"{M}/api/v1/approvals/{bp['id']}/decision", params={"org": "default"}, json={"decision": "reject", "reason": "운영 데이터 삭제 금지"}).json()
+    rj = c.post(f"{M}/api/v1/approvals/{bp['id']}/decision", params={"org": "default"}, headers=approver, json={"decision": "reject", "reason": "운영 데이터 삭제 금지"}).json()
     end = wait_task(run, tb["id"], {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"})
     res = ((end.get("artifacts") or [{}])[0].get("parts") or [{}])[0].get("data", {})
     det = c.get(f"{M}/api/v1/approvals/{bp['id']}", params={"org": "default"}).json()["approval"]
@@ -206,13 +210,15 @@ def main():
     resc = ((endc.get("artifacts") or [{}])[0].get("parts") or [{}])[0].get("data", {})
     check("E18-09", (cur["status"], cur.get("callbackResult") not in (None, "callback_error", "rpc_error"), resc.get("reason")), ("expired", True, "HITL_DENIED"))
 
-    # E18-11 승인함 밖(같은 Task 직접 응답)에서 재개 → 대기 요청 철회 (withdrawn)
+    # E18-11 승인함 밖의 직접 승인은 무시(계속 대기), 요청자의 직접 중단은 받고 대기 요청 철회 (withdrawn)
     td = send(run, {"goal": "atlas_delete_all 로 정리"})
     dp = approval_for(td["id"])
-    send(run, {"approval": "approve"}, task_id=td["id"])
+    still = send(run, {"approval": "approve"}, task_id=td["id"])
+    send(run, {"approval": "abort"}, task_id=td["id"])
     endd = wait_task(run, td["id"], {"TASK_STATE_COMPLETED", "TASK_STATE_FAILED"})
     dd = c.get(f"{M}/api/v1/approvals/{dp.get('id')}", params={"org": "default"}).json().get("approval", {})
-    check("E18-11", (endd.get("status", {}).get("state"), dd.get("status"), dd.get("callbackResult")), ("TASK_STATE_COMPLETED", "withdrawn", "resolved_in_task"))
+    check("E18-11", (still["status"]["state"], endd.get("status", {}).get("state"), dd.get("status"), dd.get("callbackResult")),
+          ("TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "withdrawn", "resolved_in_task"))
 
     # 정리: 시험 규칙 삭제 · 남은 시험 요청 반려
     for r in rules:

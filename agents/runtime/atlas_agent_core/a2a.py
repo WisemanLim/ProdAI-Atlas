@@ -15,6 +15,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from atlas_agent_core import flags, otel, prompts
 from atlas_agent_core import tasks as t
 from atlas_agent_core.spec import AgentSpec, InputRequired, TaskContext
+from atlas_agent_core.tenancy import current_tenant
 
 log = logging.getLogger("atlas.a2a")
 
@@ -201,6 +202,7 @@ class A2AHandler:
             return done
 
     async def _execute(self, tenant: str, row: t.TaskRow, skill: Any, headers: dict[str, str]) -> t.TaskRow:
+        current_tenant.set(tenant)   # HTTP API 와 저장소를 함께 쓰는 단위(OB·EV)의 스킬도 같은 조직 범위
         text, data = _split_parts(row.history[-1]["parts"]) if row.history else ("", {})
         ctx = TaskContext(tenant=tenant, task_id=row.id, context_id=row.context_id, skill=skill.id,
                           text=text, data=data, history=row.history, headers=headers)

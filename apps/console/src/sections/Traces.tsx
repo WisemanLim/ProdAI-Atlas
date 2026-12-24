@@ -12,9 +12,10 @@ type Dash = { summary: { grp: string; requests: number; error_rate: number; p50_
 export function Traces({ route, open }: { route: Route; open: (id?: string) => void }) {
   const [q, setQ] = useState('service = "atlas-gateway"');
   const [query, setQuery] = useState(q);
-  const list = useData(() => svcGet<{ items: TraceRow[] }>("ob", "/v1/traces", { q: query, since: 3600, limit: 30 }), [query], 10000);
-  const dash = useData(() => svcGet<Dash>("ob", "/v1/dashboards/llm", { since: 3600, group_by: "model" }), [], 15000);
-  const tree = useData(() => (route.id ? svcGet<Tree>("ob", `/v1/traces/${route.id}`) : Promise.resolve(null)), [route.id]);
+  const org = route.org;
+  const list = useData(() => svcGet<{ items: TraceRow[] }>("ob", "/v1/traces", { org, q: query, since: 3600, limit: 30 }), [org, query], 10000);
+  const dash = useData(() => svcGet<Dash>("ob", "/v1/dashboards/llm", { org, since: 3600, group_by: "model" }), [org], 15000);
+  const tree = useData(() => (route.id ? svcGet<Tree>("ob", `/v1/traces/${route.id}`, { org }) : Promise.resolve(null)), [org, route.id]);
   const bars = tree.data ? layout(tree.data.waterfall, tree.data.roots) : [];
   return (
     <>

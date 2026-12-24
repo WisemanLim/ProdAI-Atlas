@@ -5,6 +5,8 @@
   하네스: POST·GET /v1/{prompts|harness|rules}/{name} · POST …/{name}/labels/{label} (production = 게시 게이트) · POST /v1/rules/{name}/evaluate
   플래그: GET /v1/flags · PUT /v1/flags/{key} · POST /v1/ablations
   계산:  POST /v1/compute/best-of-n · POST /v1/compute/curve · GET /v1/audit
+
+alias·후보·게시 라벨·보정 플래그는 모든 조직이 함께 쓴다 — 바꾸는 경로는 플랫폼 관리자(Manager 가 서명한 신원)만 연다.
 """
 from __future__ import annotations
 
@@ -13,18 +15,28 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from atlas_agent_core import AgentSpec, InputRequired, Skill, TaskContext, events
+from atlas_agent_core.tenancy import (
+    PLATFORM_ADMIN,
+    actor,
+    current_identity,
+    has_scope,
+    require_scope,
+    tenant_scope,
+)
 from units.bl import clients, harness, models
 from units.bl.expr import ExprError
 from units.bl.store import BlStore
 
 MANIFEST = Path(__file__).with_name("atlas-agent.json")
 log = logging.getLogger("atlas.bl")
-router = APIRouter(prefix="/v1", tags=["bitter-lesson"])
-arts = APIRouter(prefix="/v1", tags=["harness"])   # /{prompts|harness|rules}/… — 구체 경로 뒤에 등록해 가로채지 않게
+scoped = [Depends(tenant_scope("bl"))]                     # 평가 스위트는 요청 조직의 데이터셋으로 돈다
+admin = Depends(require_scope("bl", PLATFORM_ADMIN))
+router = APIRouter(prefix="/v1", tags=["bitter-lesson"], dependencies=scoped)
+arts = APIRouter(prefix="/v1", tags=["harness"], dependencies=scoped)   # /{prompts|harness|rules}/… — 구체 경로 뒤에 등록해 가로채지 않게
 
 
 def store() -> BlStore:
@@ -87,7 +99,7 @@ class EolScan(BaseModel):
     evaluate: bool = False
 
 
-@router.post("/models/eol/scan")
+@router.post("/models/eol/scan", dependencies=[admin])
 async def eol_scan(body: EolScan):
     """수명종료 대응 (FR-BL-MODEL-07): 폐기 예정 모델을 서빙 중인 alias 마다 경고 이벤트 + 대체 후보 자동 등록(이미 진행 중이면 건너뜀)."""
     rep = await eol(body.days)
@@ -133,14 +145,15 @@ class Rollback(BaseModel):
     by: str = "operator"
 
 
-@router.post("/aliases/{name}/rollback")
+@router.post("/aliases/{name}/rollback", dependencies=[admin])
 async def alias_rollback(name: str, body: Rollback):
+    by = actor(body.by)
     try:
-        out = await clients.rollback_alias(name, body.version, body.by)
+        out = await clients.rollback_alias(name, body.version, by)
     except clients.GatewayError as exc:
         raise bad(exc) from exc
-    store().audit(body.by, "alias.rollback", f"alias:{name}", {"to_version": body.version, "new_version": out["version"]})
-    await publish("plt.bl.alias.rolled_back", {"alias": name, "to_version": body.version, "by": body.by})
+    store().audit(by, "alias.rollback", f"alias:{name}", {"to_version": body.version, "new_version": out["version"]})
+    await publish("plt.bl.alias.rolled_back", {"alias": name, "to_version": body.version, "by": by})
     return out
 
 
@@ -155,10 +168,10 @@ class CandidateIn(BaseModel):
     by: str = "operator"
 
 
-@router.post("/models/{model}/candidate", status_code=201)
+@router.post("/models/{model}/candidate", status_code=201, dependencies=[admin])
 async def register(model: str, body: CandidateIn):
     try:
-        c = await life().register(model, body.alias, body.suites, body.k, body.rules, by=body.by)
+        c = await life().register(model, body.alias, body.suites, body.k, body.rules, by=actor(body.by))
         if body.evaluate:
             c = await life().evaluate(c.id)
     except (ValueError, ExprError, clients.GatewayError, RuntimeError) as exc:
@@ -176,7 +189,7 @@ async def get_candidate(cid: str):
     return cand_view(need_cand(cid))
 
 
-@router.post("/candidates/{cid}/evaluate")
+@router.post("/candidates/{cid}/evaluate", dependencies=[admin])
 async def evaluate(cid: str):
     need_cand(cid)
     try:
@@ -193,7 +206,7 @@ class CanaryIn(BaseModel):
     auto: bool = False
 
 
-@router.post("/candidates/{cid}/canary")
+@router.post("/candidates/{cid}/canary", dependencies=[admin])
 async def canary(cid: str, body: CanaryIn):
     need_cand(cid)
     try:
@@ -205,7 +218,7 @@ async def canary(cid: str, body: CanaryIn):
     return cand_view(store().candidate(cid))
 
 
-@router.post("/candidates/{cid}/canary/advance")
+@router.post("/candidates/{cid}/canary/advance", dependencies=[admin])
 async def canary_advance(cid: str):
     need_cand(cid)
     try:
@@ -219,20 +232,20 @@ class Actor(BaseModel):
     reason: str = "manual"
 
 
-@router.post("/candidates/{cid}/promote")
+@router.post("/candidates/{cid}/promote", dependencies=[admin])
 async def promote(cid: str, body: Actor):
     c = need_cand(cid)
     if c.status not in ("decided", "canary"):
         raise HTTPException(409, f"승격 불가 상태 {c.status}")
-    return cand_view(await life(body.by).promote(cid, by=body.by))
+    return cand_view(await life(actor(body.by)).promote(cid, by=actor(body.by)))
 
 
-@router.post("/candidates/{cid}/rollback")
+@router.post("/candidates/{cid}/rollback", dependencies=[admin])
 async def rollback(cid: str, body: Actor):
     c = need_cand(cid)
     if c.status in ("rolled_back",):
         raise HTTPException(409, "이미 롤백됨")
-    return cand_view(await life(body.by).rollback(cid, reason=body.reason, by=body.by))
+    return cand_view(await life(actor(body.by)).rollback(cid, reason=body.reason, by=actor(body.by)))
 
 
 async def canary_loop() -> None:
@@ -263,14 +276,14 @@ def kind_of(seg: str) -> str:
     return k
 
 
-@arts.post("/{seg}/{name}", status_code=201)
+@arts.post("/{seg}/{name}", status_code=201, dependencies=[admin])
 async def create_artifact(seg: str, name: str, body: dict[str, Any]):
     kind = kind_of(seg)
     try:
         clean = harness.validate_body(kind, body)
     except (ValueError, ExprError) as exc:
         raise bad(exc) from exc
-    r = store().add_artifact(kind, name, clean, str(body.get("by", "operator")))
+    r = store().add_artifact(kind, name, clean, actor(str(body.get("by", "operator"))))
     store().audit(r.created_by, f"{kind}.create", f"{kind}:{name}", {"version": r.version})
     if not store().labels(kind, name):            # 첫 버전은 staging 라벨
         store().set_label(kind, name, "staging", r.version)
@@ -300,18 +313,19 @@ class LabelMove(BaseModel):
     by: str = "operator"
 
 
-@arts.post("/{seg}/{name}/labels/{label}")
+@arts.post("/{seg}/{name}/labels/{label}", dependencies=[admin])
 async def move_label(seg: str, name: str, label: str, body: LabelMove, authorization: str | None = Header(None)):
-    """라벨 이동. production 은 게시 게이트 (FR-BL-HARN-06): 후보 버전을 고정한 회귀 스위트 통과 시에만. 긴급 우회 = override + 관리 토큰 + 감사."""
+    """라벨 이동. production 은 게시 게이트 (FR-BL-HARN-06): 후보 버전을 고정한 회귀 스위트 통과 시에만. 긴급 우회 = override + 플랫폼 관리자(단독 실행은 관리 토큰) + 감사."""
     kind = kind_of(seg)
     if store().artifact(kind, name, body.version) is None:
         raise HTTPException(404, "version not found")
     gate = None
     if label == "production":
         if body.override:
-            if authorization != f"Bearer {await clients.admin_token()}" or not body.reason:
-                raise HTTPException(403, "override 는 플랫폼 관리 토큰 + reason 필요")
-            store().audit(body.by, f"{kind}.publish.override", f"{kind}:{name}", {"version": body.version, "reason": body.reason})
+            is_admin = has_scope(current_identity.get(), PLATFORM_ADMIN) or authorization == f"Bearer {await clients.admin_token()}"
+            if not is_admin or not body.reason:
+                raise HTTPException(403, "override 는 플랫폼 관리자 + reason 필요")
+            store().audit(actor(body.by), f"{kind}.publish.override", f"{kind}:{name}", {"version": body.version, "reason": body.reason})
         else:
             if not body.gate_suite:
                 raise HTTPException(422, "production 게시는 gate_suite 필요 (FR-BL-HARN-06)")
@@ -322,10 +336,10 @@ async def move_label(seg: str, name: str, label: str, body: LabelMove, authoriza
                 raise bad(exc) from exc
             gate = {"run_id": run["run_id"], "gate": run["gate"], "pass_rate": run["summary"]["pass_rate"], "reasons": run["summary"].get("gate_reasons")}
             if run["gate"] != "pass":
-                store().audit(body.by, f"{kind}.publish.blocked", f"{kind}:{name}", {"version": body.version, **gate})
+                store().audit(actor(body.by), f"{kind}.publish.blocked", f"{kind}:{name}", {"version": body.version, **gate})
                 raise HTTPException(409, {"message": "게시 게이트 실패 — 라벨 미적용", **gate, "diff": f"/v1/runs/{run['run_id']}?results=true"})
     store().set_label(kind, name, label, body.version)
-    store().audit(body.by, f"{kind}.label", f"{kind}:{name}", {"label": label, "version": body.version, "gate": gate})
+    store().audit(actor(body.by), f"{kind}.label", f"{kind}:{name}", {"label": label, "version": body.version, "gate": gate})
     if label == "production":
         await publish(f"plt.bl.{kind}.published", {"name": name, "version": body.version, "gate": gate, "override": body.override})
     return {"kind": kind, "name": name, "label": label, "version": body.version, "gate": gate}
@@ -359,13 +373,13 @@ async def list_flags():
     return {"items": [flag_view(f) for f in store().flags()], "file": str(harness.flags_path())}
 
 
-@router.put("/flags/{key}")
+@router.put("/flags/{key}", dependencies=[admin])
 async def put_flag(key: str, body: FlagIn):
     if not key.startswith("harness.") or not key.endswith(".enabled"):
         raise HTTPException(422, "키 형식 harness.<component>.enabled")
     f = store().put_flag(key=key, enabled=body.enabled, reason=body.reason, introduced_for=body.introduced_for, removal_condition=body.removal_condition)
     harness.write_flagd(store().flags())
-    store().audit(body.by, "flag.put", f"flag:{key}", {"enabled": body.enabled})
+    store().audit(actor(body.by), "flag.put", f"flag:{key}", {"enabled": body.enabled})
     return flag_view(f)
 
 

@@ -25,8 +25,8 @@ def check(cid, got, want):
     print(f"{'PASS' if ok else 'FAIL'} {cid} got={got}" + ("" if ok else f" want={want}"), flush=True)
 
 
-def judge(name, **kw):
-    r = c.post(f"{EV}/v1/judges", json={"name": name, "rubric_md": RUBRIC, **kw})
+def judge(name, params=None, **kw):
+    r = c.post(f"{EV}/v1/judges", params=params, json={"name": name, "rubric_md": RUBRIC, **kw})
     r.raise_for_status()
     return r.json()
 
@@ -102,6 +102,7 @@ check("E19-08", (rg["faithfulness"], rg["passed"], rg["context_precision"], rg["
 
 # E19-09 온라인 judge 샘플링 → 저점 trace 골든셋 후보 (JUDGE-09 · SCORE-07)
 tenant = f"e19-{N}"
+T = {"tenant": tenant}   # trace·judge·데이터셋·점수는 조직마다 따로다
 vk = c.post(f"{G}/admin/keys", json={"tenant": tenant, "models": ["*"]}, headers={"Authorization": f"Bearer {ADMIN}"}).json()["key"]
 tids = []
 for msg in ("환불은 3 영업일 안에 처리됩니다", "환불 문의 고객 010-2222-3333 답변 불가", "모르겠습니다"):
@@ -110,29 +111,29 @@ for msg in ("환불은 3 영업일 안에 처리됩니다", "환불 문의 고�
     tids.append(h["x-atlas-trace-id"])
 for t in tids:
     for _ in range(40):
-        if c.get(f"{OB}/v1/traces/{t}/io").json().get("captured"):
+        if c.get(f"{OB}/v1/traces/{t}/io", params=T).json().get("captured"):
             break
         time.sleep(1)
-judge(f"online-{N}")
+judge(f"online-{N}", T)
 cands_ds = f"cands-{N}"
 rule = c.post(f"{EV}/v1/online-rules", json={"name": f"e19-{N}", "filter": f'atlas.tenant = "{tenant}"', "sample_rate": 1.0, "judge": f"online-{N}",
                                             "dataset": cands_ds, "tenant": tenant, "enabled": False}).json()
-o = c.post(f"{EV}/v1/online-rules/{rule['id']}/run").json()
-again = c.post(f"{EV}/v1/online-rules/{rule['id']}/run").json()
-cands = c.get(f"{EV}/v1/datasets/{cands_ds}/items").json().get("items", [])
+o = c.post(f"{EV}/v1/online-rules/{rule['id']}/run", params=T).json()
+again = c.post(f"{EV}/v1/online-rules/{rule['id']}/run", params=T).json()
+cands = c.get(f"{EV}/v1/datasets/{cands_ds}/items", params=T).json().get("items", [])
 masked = all("010-2222-3333" not in json.dumps(x, ensure_ascii=False) for x in cands)
 check("E19-09", (o["fetched"], o["scored"], o["failed"], len(o["candidates"]), again["scored"], {x["status"] for x in cands}, masked),
       (3, 3, 2, 2, 0, {"in_review"}, True))
 
 # E19-10 사용자 피드백 (SCORE-08)
 fb = c.post(f"{EV}/v1/feedback", json={"trace_id": tids[0], "value": "down", "comment": "e19 부정", "dataset": cands_ds, "tenant": tenant}).json()
-fs = c.get(f"{EV}/v1/scores", params={"trace_id": tids[0]}).json()["items"]
+fs = c.get(f"{EV}/v1/scores", params={**T, "trace_id": tids[0]}).json()["items"]
 check("E19-10", (fb["negative"], bool(fb["candidate_item"]), sorted(x["source"] for x in fs)), (True, True, ["feedback", "online"]))
 
 # (템플릿에 실행별 nonce — 같은 요청은 Gateway exact 캐시가 비용 0 으로 응답하므로)
 # E19-11 추세 · 드리프트 · 스코어카드 (SCORE-04·05·09)
 tr = c.get(f"{EV}/v1/scores/trend", params={"suite": f"refund-{N}"}).json()["points"]
-dr = c.get(f"{EV}/v1/scores/drift", params={"scorer": f"judge:online-{N}", "baseline": 2}).json()
+dr = c.get(f"{EV}/v1/scores/drift", params={**T, "scorer": f"judge:online-{N}", "baseline": 2}).json()
 card = {x["target"]: x for x in c.get(f"{EV}/v1/scorecard", params={"suite": f"refund-{N}"}).json()["items"]}
 check("E19-11", ([p["pass_rate"] for p in tr], "drift" in dr, set(card), card["prompt-v1"]["task_success_rate"], card["prompt-v1"]["cost_per_task_usd"] > 0),
       ([0.0, 1.0, 1.0], True, {"prompt-v1", "prompt-v2"}, 0.0, True))

@@ -21,6 +21,7 @@ import (
 	"atlas-manager/internal/deploy"
 	"atlas-manager/internal/events"
 	"atlas-manager/internal/iam"
+	"atlas-manager/internal/netguard"
 	"atlas-manager/internal/notify"
 	"atlas-manager/internal/secrets"
 	"atlas-manager/internal/store"
@@ -80,7 +81,8 @@ func run(migrateOnly bool) error {
 	if err != nil {
 		return err
 	}
-	prober := &deploy.Prober{DB: db, Events: pub, Client: &http.Client{Timeout: 3 * time.Second}, Interval: interval,
+	agents := netguard.New(notify.Hosts(os.Getenv("ATLAS_DEPLOY_ALLOW_HOSTS"))) // 배포 등록에서 내부 주소를 허용할 호스트
+	prober := &deploy.Prober{DB: db, Events: pub, Client: agents.Client(3 * time.Second), Interval: interval,
 		FailThreshold: 3, StartupTimeout: 120 * time.Second, Now: func() time.Time { return time.Now().UTC() }}
 	go prober.Run(ctx)
 	as, err := iamSetup(ctx, db, engine)
@@ -88,6 +90,7 @@ func run(migrateOnly bool) error {
 		return err
 	}
 	as.DB, as.Events, as.Env, as.Engine, as.Version = db, pub, env("APP_ENV", "local"), engine, version
+	as.Agents = agents
 	as.Proxy, as.Services, as.UI = &http.Client{Timeout: 60 * time.Second}, api.ParseServices(os.Getenv("ATLAS_SVC_URLS")), ui.Handler()
 	go func() { // 진행 중 롤아웃 자동 롤백 점검 (FR-PLT-DEP-05)
 		t := time.NewTicker(interval)
@@ -221,7 +224,7 @@ func iamSetup(ctx context.Context, db *gorm.DB, engine string) (*api.Server, err
 	}
 	// 에이전트 자가 등록·MCP 도구용 서비스 키 (FR-PLT-IAM-06). 값은 env 로만 주입.
 	if plain := os.Getenv("ATLAS_MANAGER_BOOTSTRAP_KEY"); plain != "" && !strings.Contains(plain, "CHANGE_ME") {
-		prefix, err := api.BootstrapAPIKey(db, plain, "default", "read agents:write deployments:write a2a:invoke secrets:write")
+		prefix, err := api.BootstrapAPIKey(db, plain, "default", "read agents:write deployments:write a2a:invoke secrets:write "+api.SharedAgentScope)
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap api key: %w", err)
 		}

@@ -473,6 +473,7 @@ services:
     environment:
     - ATLAS_A2A_SIGNING_KEY=${ATLAS_A2A_SIGNING_KEY:-}
     - ATLAS_AUTH_MODE=${ATLAS_AUTH_MODE:-off}
+    - ATLAS_DEPLOY_ALLOW_HOSTS=agent-al-plan,agent-al-run,agent-ev,agent-gr,agent-mcp-reg,agent-ob,${ATLAS_DEPLOY_ALLOW_HOSTS:-}
     - ATLAS_FGA_TOKEN=${OPENFGA_PRESHARED_KEY:-}
     - ATLAS_FGA_URL=http://openfga:8080
     - ATLAS_GUARD_SECRET=${ATLAS_GUARD_SECRET:-}

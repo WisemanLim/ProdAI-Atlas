@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from atlas_agent_core import otel
+from atlas_agent_core.tenancy import current_tenant
 from units.ev import judge as judge_mod
 from units.ev import scorers
 from units.ev.suite import render
@@ -42,7 +43,7 @@ async def call_target(t: dict[str, Any], item: dict[str, Any], run_id: str, clie
         data = render(t["data_template"], item) if t.get("data_template") else item["input"]
         parts = [{"data": data}] if isinstance(data, dict) else [{"text": str(data)}]
         body = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
-                "params": {"metadata": {"skill": t["skill"]} if t.get("skill") else {},
+                "params": {"tenant": current_tenant.get(), "metadata": {"skill": t["skill"]} if t.get("skill") else {},
                            "message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER", "parts": parts,
                                        **({"metadata": t["metadata"]} if t.get("metadata") else {})}}}   # 보정 플래그·프롬프트 버전 고정 (BL-HARN-05·06)
         res = await client.post(t["url"].rstrip("/") + "/a2a", json=body, headers=otel.inject({}))

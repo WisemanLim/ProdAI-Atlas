@@ -541,12 +541,12 @@ class UpgradeIn(BaseModel):
     version: str | None = None
 
 
-async def regression(t: TemplateRow) -> dict[str, Any] | None:
+async def regression(t: TemplateRow, tenant: str) -> dict[str, Any] | None:
     ev = (t.manifest.get("eval") or {}).get("suite")
     if not ev:
         return None
     async with httpx.AsyncClient(timeout=300, transport=TRANSPORT) as c:
-        r = await c.post(url("ATLAS_EV_URL", "http://agent-ev:8000") + "/v1/runs", content=json.dumps(ev), headers=otel.inject({"content-type": "application/json"}))
+        r = await c.post(url("ATLAS_EV_URL", "http://agent-ev:8000") + "/v1/runs", params={"tenant": tenant}, content=json.dumps(ev), headers=otel.inject({"content-type": "application/json"}))
     if r.status_code >= 300:
         return {"gate": "error", "error": f"{r.status_code}: {r.text[:200]}"}
     b = r.json()
@@ -566,7 +566,7 @@ async def upgrade(iid: str, body: UpgradeIn):
     v = verify_row(t)
     if not v["ok"]:
         raise HTTPException(403, {"message": "공급망 검증 실패", "verification": v})
-    reg = await regression(t)
+    reg = await regression(t, i.tenant)
     if cfg()["upgradeRequireEvalPass"] and reg is not None and reg["gate"] != "pass":
         with Session(engine()) as s, s.begin():
             row = s.get(InstallRow, iid)

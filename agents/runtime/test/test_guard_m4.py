@@ -43,19 +43,29 @@ def test_secret_detection_labels_and_emits(g):
     assert ev and ev[-1][1]["types"] == ["SECRET_AWS_ACCESS_KEY", "SECRET_GITHUB_TOKEN"]
 
 
-def test_vault_reveal_with_permission_and_fuzzy_tokens(g):
+def test_vault_reveal_with_permission_and_fuzzy_tokens(g, manager):
     a = chk(g, "input", "담당자 kim@example.co.kr 에게 연락", session="s-vault")["contents"][0]
     b = chk(g, "input", "다시 kim@example.co.kr 와 lee@example.co.kr", session="s-vault")["contents"][0]
     assert "<EMAIL_ADDRESS_1>" in a and b.count("<EMAIL_ADDRESS_1>") == 1 and "<EMAIL_ADDRESS_2>" in b     # 요청을 넘어 같은 원문 = 같은 토큰
     llm = "확인했습니다: < EMAIL_ADDRESS_1 >님과 <EMAIL_ADDRESS 2>님께 보냅니다"
-    deny = g.post("/v1/guard/reveal", json={"tenant": "t-m4", "session": "s-vault", "contents": [llm], "principal": {"sub": "u1"}}).json()
+    deny = g.post("/v1/guard/reveal", json={"tenant": "t-m4", "session": "s-vault", "contents": [llm]}, headers=manager.identity("gr", "t-m4")).json()
     assert deny["revealed"] is False and "pii:reveal" in deny["reason"] and deny["contents"] == [llm]
-    ok = g.post("/v1/guard/reveal", json={"tenant": "t-m4", "session": "s-vault", "contents": [llm],
-                                          "principal": {"sub": "u2", "permissions": ["pii:reveal"]}}).json()
+    ok = g.post("/v1/guard/reveal", json={"tenant": "t-m4", "session": "s-vault", "contents": [llm]},
+                headers=manager.identity("gr", "t-m4", "pii:reveal")).json()
     assert ok["revealed"] and ok["contents"][0] == "확인했습니다: kim@example.co.kr님과 lee@example.co.kr님께 보냅니다"
-    other = g.post("/v1/guard/reveal", json={"tenant": "t-other", "session": "s-vault", "contents": [llm],
-                                             "principal": {"permissions": ["pii:reveal"]}}).json()
+    other = g.post("/v1/guard/reveal", json={"session": "s-vault", "contents": [llm]}, headers=manager.identity("gr", "t-other", "pii:reveal")).json()
     assert other["contents"] == [llm]                      # 다른 테넌트 볼트로는 못 연다
+
+
+def test_reveal_ignores_self_declared_permission(g, manager):
+    masked = chk(g, "input", "담당자 choi@example.co.kr", session="s-self")["contents"]
+    body = {"tenant": "t-m4", "session": "s-self", "contents": masked, "principal": {"sub": "x", "permissions": ["pii:reveal"]}}
+    for h in ({}, manager.identity("gr", "t-m4"), manager.identity("gr", "t-m4", "pii:reveal-not platform:admin")):
+        r = g.post("/v1/guard/reveal", json=body, headers=h).json()
+        assert r["revealed"] is False and r["contents"] == masked                                    # 본문의 권한은 근거가 아니다
+    cross = g.post("/v1/guard/reveal", json=body, headers=manager.identity("gr", "t-other", "pii:reveal"))
+    assert cross.status_code == 403                                                                  # 다른 조직 볼트를 이름으로 지정
+    assert g.post("/v1/guard/reveal", json=body, headers=manager.identity("gr", "t-m4", "pii:reveal")).json()["revealed"] is True
 
 
 def test_shadow_mode_records_without_effect(g):

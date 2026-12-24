@@ -55,10 +55,7 @@ func (s *Server) createDeployment(c *gin.Context) {
 	if r.Driver == "" {
 		r.Driver = "compose"
 	}
-	u, err := url.Parse(r.Endpoint)
-	if !drivers[r.Driver] || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		fail(c, http.StatusUnprocessableEntity, "invalid_deployment", "driver(local|compose|kubernetes)·endpoint(http[s]://host[:port]) 확인",
-			gin.H{"driver": r.Driver, "endpoint": r.Endpoint})
+	if !s.validEndpoint(c, r.Driver, r.Endpoint) {
 		return
 	}
 	org := orgOf(c)
@@ -86,7 +83,7 @@ func (s *Server) createDeployment(c *gin.Context) {
 		return db.Where("agent_id = ? AND env = ? AND slot = ? AND status <> ?", a.ID, r.Env, store.SlotPrimary, store.DeployStopped).First(d).Error
 	}
 	var d store.Deployment
-	err = active(&d)
+	err := active(&d)
 	code := http.StatusOK
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		d = store.Deployment{ID: uuid.NewString(), OrgID: org, AgentID: a.ID, Rev: a.CurrentRev, Env: r.Env, Driver: r.Driver, Endpoint: endpoint,
@@ -237,7 +234,7 @@ func (s *Server) proxyA2A(c *gin.Context) {
 		}
 		if json.Unmarshal([]byte(*d.Card), &card) == nil {
 			for _, it := range card.SupportedInterfaces {
-				if it.ProtocolBinding == "JSONRPC" && it.URL != "" {
+				if it.ProtocolBinding == "JSONRPC" && sameOrigin(it.URL, d.Endpoint) { // 카드는 에이전트가 쓴 값 — 등록한 출처 안에서만 따른다
 					target = it.URL
 					break
 				}
@@ -266,11 +263,11 @@ func (s *Server) proxyA2A(c *gin.Context) {
 			req.Header.Set(h, v)
 		}
 	}
-	client := s.Proxy
+	timeout := agentTimeout
 	if streamingMethod(body) { // SSE 는 응답이 길다 — 전체 타임아웃 대신 호출자 연결 수명(요청 컨텍스트)을 따른다
-		client = &http.Client{Transport: s.Proxy.Transport}
+		timeout = 0
 	}
-	res, err := client.Do(req)
+	res, err := s.Agents.Client(timeout).Do(req)
 	if err != nil {
 		s.recordCall(c, d, caller, true)
 		fail(c, http.StatusBadGateway, "agent_unreachable", err.Error(), gin.H{"target": target})
@@ -299,6 +296,14 @@ func (s *Server) proxyA2A(c *gin.Context) {
 		}
 	}
 	c.DataFromReader(res.StatusCode, res.ContentLength, res.Header.Get("Content-Type"), res.Body, nil)
+}
+
+const agentTimeout = 60 * time.Second
+
+func sameOrigin(a, b string) bool {
+	ua, err1 := url.Parse(a)
+	ub, err2 := url.Parse(b)
+	return err1 == nil && err2 == nil && ua.Host != "" && ua.Scheme == ub.Scheme && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func streamingMethod(body []byte) bool {

@@ -12,13 +12,14 @@ import uuid
 import httpx
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "local"
-BL, EV, G = "http://127.0.0.1:8015", "http://127.0.0.1:8007", "http://127.0.0.1:8090"
+EV, G = "http://127.0.0.1:8007", "http://127.0.0.1:8090"
 M = os.environ.get("ATLAS_MANAGER_HOST_URL", "http://127.0.0.1:8080")   # 호스트 8080 이 다른 프로젝트에 점유된 경우 MANAGER_PORT 와 함께
+BL = f"{M}/svc/bl"   # 공용 경로 변경은 Manager 가 확인한 플랫폼 관리자만
 ADMIN, KEY, CUR = os.environ["ATLAS_GATEWAY_ADMIN_TOKEN"], os.environ["ATLAS_GATEWAY_AL_PLAN_KEY"], os.environ["ATLAS_EV_CURATOR_TOKEN"]
 MH = {"Authorization": f"Bearer {os.environ['ATLAS_TEST_TOKEN']}"} if os.environ.get("ATLAS_TEST_TOKEN") else {}
 NET = f"prodai-atlas-{MODE}_default"
 N = secrets.token_hex(3)
-c = httpx.Client(timeout=300)
+c = httpx.Client(timeout=300, headers=MH)
 GA = {"Authorization": f"Bearer {ADMIN}"}
 failed = 0
 
@@ -185,13 +186,12 @@ check("E20-09", (ab.get("baseline", {}).get("metrics", {}).get("pass_rate"), rec
 # E20-10 하네스 매니페스트 → AL-RUN 루프 설정 (HARN-03) · 규칙 외부화 (HARN-02)
 h1 = j(c.post(f"{BL}/v1/harness/al-run", json={"manifest": {"loop": {"max_turns": 1}}}))
 h2 = j(c.post(f"{BL}/v1/harness/al-run", json={"manifest": {"loop": {"max_turns": 25}}}))
-tok = {"authorization": f"Bearer {ADMIN}"}
-c.post(f"{BL}/v1/harness/al-run/labels/production", headers=tok, json={"version": h1["version"], "override": True, "reason": "e20 루프 한도 시험"})
+c.post(f"{BL}/v1/harness/al-run/labels/production", json={"version": h1["version"], "override": True, "reason": "e20 루프 한도 시험"})
 time.sleep(11)
 RUN = next(a["agentId"] for a in c.get(f"{M}/api/v1/a2a/registry/agents", params={"limit": 50}, headers=MH).json()["items"] if a["name"] == "al-run")
 t = c.post(f"{M}/api/v1/agents/{RUN}/a2a", headers=MH, json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {
     "messageId": str(uuid.uuid4()), "role": "ROLE_USER", "parts": [{"data": {"goal": f'atlas_calc({{"expr":"2+3"}}) 로 계산 {N}'}}]}}}).json()["result"]["task"]
-c.post(f"{BL}/v1/harness/al-run/labels/production", headers=tok, json={"version": h2["version"], "override": True, "reason": "e20 복원"})
+c.post(f"{BL}/v1/harness/al-run/labels/production", json={"version": h2["version"], "override": True, "reason": "e20 복원"})
 res = ((t.get("artifacts") or [{}])[0].get("parts") or [{}])[0].get("data", {})
 reason = res.get("reason") or json.dumps(t["status"], ensure_ascii=False)
 j(c.post(f"{BL}/v1/rules/refund-{N}", json={"yaml": "rules:\n- {id: big, when: 'amount > 100000', action: require_approval}\n"}))

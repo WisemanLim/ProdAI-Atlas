@@ -3,6 +3,7 @@
 골든셋: POST /v1/datasets · POST /v1/datasets/{d}/items[:bulk|:from-trace] · PATCH|POST /v1/items/{id}[/transition] · POST /v1/datasets/{d}/versions
 회귀:   POST /v1/suites/lint · POST /v1/runs (동기 실행 → gate pass|fail) · GET /v1/runs/{id}
 승인(→approved)은 큐레이터(Bearer ATLAS_EV_CURATOR_TOKEN) 만 — PLT-IAM 역할 eval.curator 도입 전 대체.
+모든 조회·정의·실행은 요청 조직(tenancy.tenant_scope) 것만 다룬다.
 """
 from __future__ import annotations
 
@@ -13,10 +14,11 @@ from typing import Any
 
 import httpx
 import jsonschema
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from atlas_agent_core import AgentSpec, InputRequired, Skill, TaskContext, otel
+from atlas_agent_core.tenancy import current_tenant, tenant_scope
 from units.ev import judging, runner
 from units.ev import suite as suite_mod
 from units.ev.store import APPROVED, DRAFT, IN_REVIEW, EvStore
@@ -31,7 +33,7 @@ def http_client(timeout: float) -> httpx.AsyncClient:
 
 
 def store() -> EvStore:
-    return EvStore(agent.resources["engine"])
+    return EvStore(agent.resources["engine"], current_tenant.get())
 
 
 def need_dataset(key: str):
@@ -54,7 +56,7 @@ def item_view(i) -> dict[str, Any]:
             "tags": i.tags, "status": i.status, "source": i.source, "source_trace_id": i.source_trace_id, "sha256": i.content_sha256}
 
 
-router = APIRouter(prefix="/v1", tags=["evals"])
+router = APIRouter(prefix="/v1", tags=["evals"], dependencies=[Depends(tenant_scope("ev"))])
 
 
 class DatasetIn(BaseModel):
@@ -155,31 +157,31 @@ class FromTrace(BaseModel):
     tags: list[str] = ["prod-trace"]
 
 
-async def mask(texts: list[str], tenant: str) -> list[str]:
+async def mask(texts: list[str]) -> list[str]:
     """승격 시 PII 마스킹 재적용 (GR-IO retrieval 경계, 없으면 그대로)."""
     url = os.environ.get("ATLAS_GUARD_URL")
     if not url:
         return texts
     async with http_client(10) as c:
-        res = await c.post(url.rstrip("/") + "/v1/guard/check", json={"tenant": tenant, "boundary": "retrieval", "contents": texts})
+        res = await c.post(url.rstrip("/") + "/v1/guard/check", json={"tenant": current_tenant.get(), "boundary": "retrieval", "contents": texts})
     res.raise_for_status()
     return res.json().get("contents", texts)
 
 
 @router.post("/datasets/{key}/items:from-trace", status_code=201)
-async def from_trace(key: str, body: FromTrace, tenant: str = "default"):
+async def from_trace(key: str, body: FromTrace):
     """실패 trace → 골든셋 항목 초안 (FR-EV-GOLD-03): 입력·출력 추출 → 마스킹 재적용 → 검수 대기(in_review)."""
     d = need_dataset(key)
     ob = os.environ.get("ATLAS_OB_URL", "http://agent-ob:8000").rstrip("/")
     async with http_client(15) as c:
-        res = await c.get(f"{ob}/v1/traces/{body.trace_id}/io", headers=otel.inject({}))
+        res = await c.get(f"{ob}/v1/traces/{body.trace_id}/io", params={"tenant": current_tenant.get()}, headers=otel.inject({}))
     if res.status_code == 404:
         raise HTTPException(404, "trace not found")
     res.raise_for_status()
     io = res.json()
     if not io.get("captured") or not io.get("input"):
         raise HTTPException(409, "trace 에 입력 본문이 없음 (ob.capture=metadata/none)")
-    inp, out = await mask([io["input"], io.get("output") or ""], tenant)
+    inp, out = await mask([io["input"], io.get("output") or ""])
     try:                                                     # 승격 항목도 데이터셋 입력 스키마를 지킨다 (형식 혼입 방지)
         check_input(d, {"prompt": inp})
     except ValueError as exc:

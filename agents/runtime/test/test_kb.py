@@ -142,7 +142,7 @@ def test_memory_write_verification_and_consolidation(k):
 
 
 def test_erasure_propagates_with_certificate(k):
-    c, _ = k
+    c, w = k
     name = f"kb-erase-{time.time_ns()}"
     c.post("/v1/kbs", json={"name": name, "acl_enforce": False})
     c.post(f"/v1/kbs/{name}/documents", json={"uri": "upload://cust", "content": "고객 홍길동(cust-77)의 상담 기록", "subject_ids": ["cust-77"]})
@@ -152,6 +152,7 @@ def test_erasure_propagates_with_certificate(k):
     cert = c.post("/v1/erasure", json={"subject_id": "cust-77"}).json()
     assert cert["counts"]["kb_documents"] == 1 and cert["counts"]["memories"] >= 1 and cert["counts"]["exact_cache"] == 3
     assert cert["counts"]["traces"]["matched"] == 2 and cert["complete"] and cert["subject_sha256"] == hashlib.sha256(b"cust-77").hexdigest()
+    assert [u.split("?")[1] for _, u in w.calls if "/v1/erasure" in u] == ["tenant=default"]   # OB 는 조직 단위로만 지운다
     assert [d["uri"] for d in c.get(f"/v1/kbs/{name}/documents").json()["items"]] == ["upload://other"]
     assert c.get(f"/v1/erasure/{cert['job_id']}").json()["counts"] == cert["counts"]
     assert any(s == "plt.kb.erasure.completed" and "cust-77" not in json.dumps(d) for s, d in events.sent)

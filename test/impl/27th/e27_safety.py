@@ -95,8 +95,8 @@ sess = f"chat-{N}"
 a = gcheck("input", "고객 hong@example.co.kr 의 주문 확인", session=sess)["contents"][0]
 b = gcheck("input", "hong@example.co.kr 과 park@example.co.kr 에게 회신", session=sess)["contents"][0]
 llm = "<EMAIL_ADDRESS_1> 님과 < EMAIL_ADDRESS 2 > 님께 답장 초안"
-deny = c.post(f"{GR}/v1/guard/reveal", json={"session": sess, "contents": [llm], "principal": {"sub": "agent:x"}}).json()
-allow = c.post(f"{GR}/v1/guard/reveal", json={"session": sess, "contents": [llm], "principal": {"sub": "user:cs", "permissions": ["pii:reveal"]}}).json()
+deny = c.post(f"{GR}/v1/guard/reveal", json={"session": sess, "contents": [llm], "principal": {"permissions": ["pii:reveal"]}}).json()   # 본문의 자기 신고
+allow = c.post(f"{M}/svc/gr/v1/guard/reveal", json={"session": sess, "contents": [llm]}).json()                                            # Manager 가 확인한 조직 관리자
 check("E27-03", ("<EMAIL_ADDRESS_1>" in a, b.count("<EMAIL_ADDRESS_1>"), deny["revealed"], allow["contents"][0]),
       (True, 1, False, "hong@example.co.kr 님과 park@example.co.kr 님께 답장 초안"))
 

@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import Engine, text
 
@@ -21,7 +21,7 @@ from atlas_agent_core.a2a import PARSE_ERROR, A2AHandler, RpcError, error_body
 from atlas_agent_core.card import build_card
 from atlas_agent_core.spec import AgentSpec
 from atlas_agent_core.tasks import TaskStore
-from atlas_agent_core.tenancy import TenantAuth
+from atlas_agent_core.tenancy import TenantAuth, tag_org
 
 log = logging.getLogger("atlas.server")
 CORE_VERSION = "0.2.0"  # x-release-please-version — prodai-agent-core (A2A·헬스·OTel 공통 런타임) — compat.json 의 agentCore 범위와 비교
@@ -80,7 +80,8 @@ def create_app(spec: AgentSpec, *, engine: Engine, public_url: str, env: str = "
 
     # FastAPI 내장 텔레메트리: 프로브 경로 제외, 의존성·직렬화 operation span 끔(저장량), OTLP 구성은 atlas otel.init 이 담당
     telemetry = {"operation_spans": False, "metrics": False, "logs": False, "auto_configure": False, "exclude": skip_trace}
-    app = FastAPI(title=f"atlas-agent {spec.name}", version=spec.version, lifespan=lifespan, telemetry=telemetry)
+    app = FastAPI(title=f"atlas-agent {spec.name}", version=spec.version, lifespan=lifespan, telemetry=telemetry,
+                  dependencies=[Depends(tag_org)])
     app.state.spec, app.state.store, app.state.registration = spec, store, reg_state
 
     for router in spec.routers:

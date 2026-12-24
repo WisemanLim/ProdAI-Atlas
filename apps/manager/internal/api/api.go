@@ -19,6 +19,7 @@ import (
 	"atlas-manager/internal/events"
 	"atlas-manager/internal/iam"
 	"atlas-manager/internal/manifest"
+	"atlas-manager/internal/netguard"
 	"atlas-manager/internal/notify"
 	"atlas-manager/internal/secrets"
 	"atlas-manager/internal/store"
@@ -33,7 +34,8 @@ type Server struct {
 	Events   events.Publisher
 	Env      string
 	Engine   string
-	Proxy    *http.Client        // agent-proxy 용
+	Proxy    *http.Client        // 플랫폼 내부 서비스(게이트웨이) 호출용
+	Agents   *netguard.Guard     // 테넌트가 등록한 에이전트 주소로 나가는 호출 (SSRF 차단)
 	Services map[string]*url.URL // /svc/{name} 프록시 대상 (콘솔용)
 	UI       gin.HandlerFunc     // nil 이 아니면 콘솔 SPA 를 서빙
 	Version  string

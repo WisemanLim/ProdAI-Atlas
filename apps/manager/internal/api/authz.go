@@ -84,7 +84,7 @@ func (s *Server) agentPrincipal(tok string) (iam.Principal, bool) {
 	if err != nil || !strings.HasPrefix(c.Subject, "agent:") || len(c.Audience) == 0 || c.Audience[0] != agentAudience {
 		return iam.Principal{}, false
 	}
-	return iam.Principal{Kind: "agent", Sub: c.Subject, Org: c.Org}, true
+	return iam.Principal{Kind: "agent", Sub: c.Subject, Org: c.Org, Scopes: iam.ParseScopes(c.Scope)}, true
 }
 
 func (s *Server) apiKeyPrincipal(c *gin.Context, plain string) (iam.Principal, error) {

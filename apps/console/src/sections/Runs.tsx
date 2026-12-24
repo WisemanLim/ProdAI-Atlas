@@ -1,7 +1,7 @@
 // 01 Agentic Loops — 런 목록·시작·이벤트 타임라인·HITL 승인 (AL-RUN via Manager agent-proxy)
 import { useState } from "react";
 import { fetchAgents, sendA2A, svcGet } from "../lib/api";
-import type { Route } from "../lib/router";
+import { buildPath, type Route } from "../lib/router";
 import { Empty, ErrorLine, Panel, fmtTime, useData } from "../ui";
 
 type RunRow = { id: string; goal: string; status: string; reason: string | null; turns: number; updated_at: string };
@@ -64,7 +64,7 @@ export function Runs({ route, open, confirm }: { route: Route; open: (id?: strin
             {pending && (
               <div className="row hitl" role="group" aria-label="사람 승인">
                 <span>승인 대기: {JSON.stringify((detail.data.run.result as { pending_approval?: unknown })?.pending_approval ?? [])}</span>
-                <button type="button" className="danger" disabled={busy} onClick={() => confirm("prod 에서 비가역 도구 실행을 승인합니다.", () => call({ approval: "approve" }, route.id))}>승인</button>
+                <a href={buildPath({ ...route, section: "inbox", id: undefined })}>승인함에서 결정</a>{/* 시작한 사람은 자기 런을 승인할 수 없다 */}
                 <button type="button" disabled={busy} onClick={() => call({ approval: "deny" }, route.id)}>거부</button>
               </div>
             )}

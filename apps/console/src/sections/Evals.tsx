@@ -1,5 +1,6 @@
 // 06 Evals — 골든셋·검수 대기열·회귀 실행 (EV)
 import { svcGet } from "../lib/api";
+import type { Route } from "../lib/router";
 import { Empty, ErrorLine, Panel, fmtTime, useData } from "../ui";
 
 type Dataset = { id: string; name: string; description: string; counts: Record<string, number> };
@@ -8,16 +9,17 @@ type Judge = { name: string; version: number; mode: string; model: string; jury:
 type Card = { target: string; suite: string; task_success_rate: number | null; pass_hat_k: number | null; cost_per_task_usd: number; p95_latency_ms: number };
 type Run = { run_id: string; suite: string; status: string; gate: string | null; dataset_version: number; pass_rate: number | null; created_at: string };
 
-export function Evals() {
-  const ds = useData(() => svcGet<{ items: Dataset[] }>("ev", "/v1/datasets"), [], 10000);
+export function Evals({ route }: { route: Route }) {
+  const org = route.org;
+  const ds = useData(() => svcGet<{ items: Dataset[] }>("ev", "/v1/datasets", { org }), [org], 10000);
   const queue = useData(async () => {
-    const sets = (await svcGet<{ items: Dataset[] }>("ev", "/v1/datasets")).items;
-    const lists = await Promise.all(sets.map((d) => svcGet<{ items: Item[] }>("ev", `/v1/datasets/${d.name}/items`, { status: "in_review" }).then((r) => r.items.map((i) => ({ ...i, dataset: d.name })))));
+    const sets = (await svcGet<{ items: Dataset[] }>("ev", "/v1/datasets", { org })).items;
+    const lists = await Promise.all(sets.map((d) => svcGet<{ items: Item[] }>("ev", `/v1/datasets/${d.name}/items`, { org, status: "in_review" }).then((r) => r.items.map((i) => ({ ...i, dataset: d.name })))));
     return lists.flat();
-  }, [], 10000);
-  const runs = useData(() => svcGet<{ items: Run[] }>("ev", "/v1/runs", { limit: 20 }), [], 10000);
-  const judges = useData(() => svcGet<{ items: Judge[] }>("ev", "/v1/judges"), [], 15000);
-  const card = useData(() => svcGet<{ items: Card[] }>("ev", "/v1/scorecard"), [], 15000);
+  }, [org], 10000);
+  const runs = useData(() => svcGet<{ items: Run[] }>("ev", "/v1/runs", { org, limit: 20 }), [org], 10000);
+  const judges = useData(() => svcGet<{ items: Judge[] }>("ev", "/v1/judges", { org }), [org], 15000);
+  const card = useData(() => svcGet<{ items: Card[] }>("ev", "/v1/scorecard", { org }), [org], 15000);
   return (
     <>
       <div className="grid2">

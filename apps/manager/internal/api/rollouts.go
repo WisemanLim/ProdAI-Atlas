@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -341,8 +342,7 @@ func (s *Server) createRollout(c *gin.Context) {
 	if _, ok := s.orgGuard(c, org); !ok || !s.require(c, "deploy", envObj(org, a.Project, r.Env)) {
 		return
 	}
-	if !validEndpoint(r.Driver, r.Endpoint) {
-		fail(c, http.StatusUnprocessableEntity, "invalid_deployment", "driver(local|compose|kubernetes)·endpoint 확인", nil)
+	if !s.validEndpoint(c, r.Driver, r.Endpoint) {
 		return
 	}
 	db := s.db(c)
@@ -414,11 +414,18 @@ func firstNonZero(v ...int) int {
 	return 0
 }
 
-func validEndpoint(driver, endpoint string) bool {
-	if !drivers[driver] {
-		return false
+// validEndpoint 는 배포 주소 검사다 — 형식 + 허용 목록 밖 내부 주소 거부. 거짓이면 422 를 이미 썼다.
+func (s *Server) validEndpoint(c *gin.Context, driver, endpoint string) bool {
+	msg := "driver = local | compose | kubernetes"
+	if drivers[driver] {
+		err := s.Agents.CheckURL(c, endpoint)
+		if err == nil {
+			return true
+		}
+		msg = "endpoint: " + err.Error()
 	}
-	return strings.HasPrefix(endpoint, "http://") || strings.HasPrefix(endpoint, "https://")
+	fail(c, http.StatusUnprocessableEntity, "invalid_deployment", msg, gin.H{"driver": driver, "endpoint": endpoint})
+	return false
 }
 
 func (s *Server) findRollout(c *gin.Context) (store.Rollout, store.Agent, bool) {
@@ -532,7 +539,7 @@ func (s *Server) runSuite(c *gin.Context, suite map[string]any, d store.Deployme
 	}
 	b, _ := json.Marshal(suite)
 	b = bytes.ReplaceAll(b, []byte("{{canary.endpoint}}"), []byte(d.Endpoint))
-	req, _ := http.NewRequestWithContext(c, http.MethodPost, strings.TrimRight(ev.String(), "/")+"/v1/runs", bytes.NewReader(b))
+	req, _ := http.NewRequestWithContext(c, http.MethodPost, strings.TrimRight(ev.String(), "/")+"/v1/runs?tenant="+url.QueryEscape(d.OrgID), bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 5 * time.Minute}
 	res, err := client.Do(req)
@@ -732,8 +739,7 @@ func (s *Server) promoteAgent(c *gin.Context) {
 		return
 	}
 	r.Endpoint, r.Driver = firstNonEmpty(r.Endpoint, src.Endpoint), firstNonEmpty(r.Driver, src.Driver)
-	if !validEndpoint(r.Driver, r.Endpoint) {
-		fail(c, http.StatusUnprocessableEntity, "invalid_deployment", "endpoint·driver 확인", nil)
+	if !s.validEndpoint(c, r.Driver, r.Endpoint) {
 		return
 	}
 	p, _ := s.policyFor(db, a.OrgID, r.To)

@@ -167,7 +167,7 @@ def test_cli_exit_codes(evc, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(ev, "TRANSPORT", target_transport())
 
     class Bridge(httpx.Client):          # CLI → TestClient(앱) 연결
-        def __init__(self, base_url, timeout):
+        def __init__(self, base_url, timeout, params):
             pass
 
         def __enter__(self):

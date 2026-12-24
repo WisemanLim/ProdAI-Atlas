@@ -24,6 +24,9 @@ var secretNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 const agentAudience = "atlas-manager"
 
+// SharedAgentScope 는 여러 조직의 런을 처리하는 플랫폼 공용 에이전트 표시다. 부트스트랩 서비스 키만 가진다(KnownScopes 에 없어 API 로 발급 불가).
+const SharedAgentScope = "agents:shared"
+
 // GatewayAudience 는 MCP 게이트웨이 전용 토큰 대상이다 (FR-MCP-HOST-07) — Manager API 에는 쓸 수 없고, 게이트웨이는 이 aud 만 받는다.
 const GatewayAudience = "atlas-mcp-gateway"
 
@@ -133,7 +136,11 @@ func (s *Server) agentToken(c *gin.Context) {
 	}
 	env := c.DefaultQuery("env", "dev")
 	spiffe := iam.SpiffeID(a.OrgID, a.Project, env, a.Name)
-	tok, err := s.Signer.MintClaims(iam.TenantClaims{Org: a.OrgID, Proj: a.Project, Env: env, SpiffeID: spiffe,
+	scope := ""
+	if p := principal(c); p.Kind == "apikey" && aud == agentAudience && sliceHas(p.Scopes, SharedAgentScope) {
+		scope = SharedAgentScope
+	}
+	tok, err := s.Signer.MintClaims(iam.TenantClaims{Org: a.OrgID, Proj: a.Project, Env: env, SpiffeID: spiffe, Scope: scope,
 		RegisteredClaims: jwt.RegisteredClaims{Subject: "agent:" + a.ID, Audience: jwt.ClaimStrings{aud}}}, 15*time.Minute)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "internal", err.Error(), nil)

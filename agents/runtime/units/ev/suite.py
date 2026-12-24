@@ -16,6 +16,7 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "name": {"type": "string", "pattern": "^[a-zA-Z0-9._-]{1,128}$"},
         "description": {"type": "string"},
+        "tenant": {"type": "string"},   # Manager 프록시가 JSON 본문에 넣는 값 — 조직은 요청 신원·쿼리로만 정한다
         "dataset": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "version": {"type": "integer", "minimum": 1}}},
         "targets": {"type": "array", "minItems": 1, "items": {
             "type": "object", "required": ["type"], "properties": {

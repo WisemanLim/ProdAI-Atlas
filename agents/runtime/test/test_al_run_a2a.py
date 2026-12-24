@@ -1,4 +1,6 @@
 """AL-RUN A2A 표면 — loop.run · HITL(INPUT_REQUIRED → approve) · /runs 조회 · 이벤트 SSE."""
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from loop_fakes import ScriptGateway
@@ -21,10 +23,11 @@ def fake_clients(monkeypatch):
     monkeypatch.setattr(al_run.clients, "from_env", lambda: (ScriptGateway(), PlannerClient(None)))
 
 
-def send(c, data=None, text=None, task_id=None, tenant="org-r"):
+def send(c, data=None, text=None, task_id=None, tenant="org-r", headers=None):
     parts = [{"data": data}] if data is not None else [{"text": text}]
     msg = {"role": "ROLE_USER", "parts": parts, **({"taskId": task_id} if task_id else {})}
-    return c.post("/a2a", json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"tenant": tenant, "message": msg}}).json()
+    return c.post("/a2a", json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"tenant": tenant, "message": msg}},
+                  headers=headers).json()
 
 
 def test_card_lists_run_skills(run_client):
@@ -70,34 +73,89 @@ def test_list_runs_by_tenant(run_client):
     assert items and items[0]["status"] == "success" and run_client.get("/runs", params={"tenant": "org-none"}).json()["items"] == []
 
 
-def test_hitl_posts_to_approval_inbox_and_resumes_with_edits(run_client, monkeypatch):
+@pytest.fixture
+def inbox(monkeypatch, manager):
+    """Manager 승인함 흉내 — 올라온 요청을 모으고 status 로 등록 실패를 만든다."""
     import httpx
 
-    from units.al_run.engine import _apply_edits
-    seen = []
+    class Inbox:
+        status, seen = 201, []
+
+        def posted(self, suffix):
+            return [json.loads(b) for u, b in self.seen if u.split("?")[0].endswith(suffix)]
+
+        def decide(self, approval_id, org, agent="ag-run"):
+            return {"authorization": "Bearer " + manager.token(org, f"agent:{agent}", sub=f"approval:{approval_id}")}
+
+        def as_user(self, org, sub):
+            return {"authorization": "Bearer " + manager.token(org, "agent:ag-run", sub=sub)}
+    box = Inbox()
+    box.seen = []
 
     def handler(req: httpx.Request) -> httpx.Response:
-        seen.append((str(req.url), req.content))
-        return httpx.Response(201, json={"id": "ap-1"})
+        box.seen.append((str(req.url), req.content))
+        return httpx.Response(box.status, json={"id": f"ap-{len(box.posted('/approvals'))}"})
     monkeypatch.setattr(al_run, "_http", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(al_run, "FILE_BACKOFF_S", (0, 0), raising=False)
     monkeypatch.delenv("ATLAS_MANAGER_TOKEN", raising=False)   # 컨테이너 env — 토큰 발급 없이(개발 모드) 호출
     monkeypatch.setitem(al_run.agent.resources, "manager_url", "http://manager:8080")
     monkeypatch.setitem(al_run.agent.resources, "registration", {"agent_id": "ag-run", "registered": True})
-    first = send(run_client, {"goal": "atlas_delete_all 로 정리"}, tenant="org-h")["result"]["task"]
+    return box
+
+
+@pytest.fixture
+def managed(client, inbox):
+    from app import db
+    with TestClient(create_app(al_run.agent, engine=db.engine, public_url="http://al-run:8000", env="test")) as c:
+        yield c
+
+
+def test_hitl_posts_to_approval_inbox_and_resumes_with_edits(managed, inbox):
+    from units.al_run.engine import _apply_edits
+    first = send(managed, {"goal": "atlas_delete_all 로 정리"}, tenant="org-h")["result"]["task"]
     assert first["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
-    import json
-    url, body = seen[0]
+    url, body = inbox.seen[0]
     req = json.loads(body)
     assert url.startswith("http://manager:8080/api/v1/approvals?org=org-h") and req["sourceRef"] == first["id"] and req["agentId"] == "ag-run"
     assert req["source"] == "loop" and "atlas_delete_all" in req["action"] and req["payload"]["calls"]
-    done = send(run_client, {"approval": "approve", "edited_arguments": {"scope": "tmp-only"}}, task_id=first["id"], tenant="org-h")["result"]["task"]
+    done = send(managed, {"approval": "approve", "edited_arguments": {"scope": "tmp-only"}}, task_id=first["id"], tenant="org-h",
+                headers=inbox.decide("ap-1", "org-h"))["result"]["task"]
     assert done["status"]["state"] == "TASK_STATE_COMPLETED"
-    wd = [json.loads(b) for u, b in seen if "/approvals/withdraw" in u]
-    assert wd == [{"sourceRef": first["id"], "agentId": "ag-run"}]
-    sse = run_client.get(f"/runs/{first['id']}/events", params={"tenant": "org-h"}).text
+    sse = managed.get(f"/runs/{first['id']}/events", params={"tenant": "org-h"}).text
     assert "event: hitl_edit" in sse
     # 다중 호출: {call_id: args} · 단일: args 그대로
     p = {"calls": [{"id": "a", "function": {"arguments": "{}"}}, {"id": "b", "function": {"arguments": "{}"}}]}
     p["all_calls"] = p["calls"]
     _apply_edits(p, {"b": {"x": 1}})
     assert p["calls"][0]["function"]["arguments"] == "{}" and json.loads(p["calls"][1]["function"]["arguments"]) == {"x": 1}
+
+
+def test_requester_cannot_approve_own_run(managed, inbox):
+    alice = inbox.as_user("org-s", "alice")
+    first = send(managed, {"goal": "atlas_delete_all 로 정리"}, tenant="org-s", headers=alice)["result"]["task"]
+    assert inbox.posted("/approvals")[0]["requester"] == "alice"                       # 본인 승인 금지가 사람에게 걸린다
+    other = send(managed, {"goal": "atlas_delete_all 로 정리"}, tenant="org-s", headers=alice)["result"]["task"]   # ap-2
+    pending = "TASK_STATE_INPUT_REQUIRED"
+    for h in ({}, alice, inbox.decide("ap-2", "org-s"), inbox.decide("ap-1", "org-s", agent="other")):   # 무토큰 · 요청자 · 다른 요청의 승인 · 다른 에이전트용
+        r = send(managed, {"approval": "approve", "edited_arguments": {"scope": "all"}}, task_id=first["id"], tenant="org-s", headers=h)
+        assert r["result"]["task"]["status"]["state"] == pending
+        body = {"tenant": "org-s", "metadata": {"skill": "loop.resume"},
+                "message": {"parts": [{"data": {"run_id": first["id"], "approval": "approve"}}]}}
+        r = managed.post("/a2a", json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": body}, headers=h).json()
+        assert r["result"]["task"]["status"]["state"] == pending
+    assert inbox.posted("/withdraw") == [] and len(inbox.posted("/approvals")) == 2     # 무시된 승인이 요청을 거두거나 다시 올리지 않는다
+    assert "hitl_edit" not in managed.get(f"/runs/{first['id']}/events", params={"tenant": "org-s", "follow": False}).text
+    done = send(managed, {"approval": "approve"}, task_id=first["id"], tenant="org-s", headers=inbox.decide("ap-1", "org-s"))["result"]["task"]
+    assert done["status"]["state"] == "TASK_STATE_COMPLETED"
+    denied = send(managed, {"approval": "deny"}, task_id=other["id"], tenant="org-s", headers=alice)["result"]["task"]   # 거부는 요청자도
+    assert denied["artifacts"][0]["parts"][0]["data"]["reason"] == "HITL_DENIED"
+    assert inbox.posted("/withdraw") == [{"sourceRef": other["id"], "agentId": "ag-run"}]
+
+
+@pytest.mark.parametrize("status,tries", [(403, 1), (503, 3)])
+def test_run_fails_when_approval_cannot_be_filed(managed, inbox, status, tries):
+    inbox.status = status
+    task = send(managed, {"goal": "atlas_delete_all 로 정리"}, tenant="org-f")["result"]["task"]
+    assert task["status"]["state"] == "TASK_STATE_FAILED" and "승인 요청 등록 실패" in task["status"]["message"]["parts"][0]["text"]
+    assert len(inbox.posted("/approvals")) == tries
+    assert managed.get(f"/runs/{task['id']}", params={"tenant": "org-f"}).json()["status"] == "failed"

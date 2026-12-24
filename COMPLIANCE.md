@@ -81,7 +81,7 @@ M1 3차에서 추가됨: Manager 내장 콘솔 + `/svc/*` 프록시(허용목록
 | 항목 | 상태 (2026-10-02, M0 + M1 + M2 + M3 + 잔여 P0·P1 1차 Epic 25~28) |
 |------|------------------------|
 | OpenAPI 계약 적합성 (CMP-02) | **시행** — Manager·Gateway 라우트 ↔ `openapi.json` 1:1 단위 시험 (impl 1st·3rd). Manager 명세에 operationId 부여(impl 7th) |
-| 크로스테넌트 누출 차단 (CMP-01) | **시행** — Manager API 조직 범위 + PostgreSQL RLS(모르는 tenant 0행·남의 행 0·교차 INSERT 거부, impl 14th E14-04·16), `/svc` 프록시 tenant 강제, A2A 테넌트 JWT 검증(불일치 거부·감사). 런타임(Python) 테이블 RLS 는 후속 — 현재 tenant 파티션 |
+| 크로스테넌트 누출 차단 (CMP-01) | **시행** — Manager API 조직 범위 + PostgreSQL RLS(모르는 tenant 0행·남의 행 0·교차 INSERT 거부, impl 14th E14-04·16), `/svc` 프록시 tenant 강제(중복 query·본문·헤더 포함), OB·EV 조직별 분리, A2A 테넌트 JWT 검증(불일치 거부·감사). 런타임(Python) 테이블 RLS 는 후속 — 현재 tenant 파티션 |
 | 감사로그 보관기간 경과 삭제 (CMP-03) | **부분** — trace·span 은 ClickHouse TTL 30일 자동 삭제(impl 9th). Manager 감사는 조직별 해시 체인·append-only 트리거·일 단위 머클 루트·JSONL 내보내기(impl 14th). X-RPT 통합 감사 = 해시 체인 + UPDATE/DELETE 거부 트리거 + WORM 봉인 사본(0444·sha256) + 보존 하한 365일 + SIEM(OCSF) 전송(impl 24th). 오브젝트 스토리지 Object Lock·보관 경과 삭제 증명·외부 앵커(Rekor)는 후속 |
 | 공급망 (SLSA · OWASP LLM03) | **시행** — 마켓 템플릿 설치 전 ed25519 서명·SLSA provenance(subject digest·신뢰 builder)·SBOM 필수, 취약 구성요소·악성 지시(정적 스캔 ≥70) 차단, 저장 후 변조(digest 불일치) 차단, 사내 게시는 승인함(X-HITL) 승인 후 플랫폼 키 서명(impl 24th). cosign·Rekor 투명성 로그·KMS 서명 키는 후속 |
 | 코드 실행·송신 통제 (OWASP LLM05·ASI05) | **시행** — 샌드박스 기본 네트워크 차단, 실행별 egress 정책(허용목록·사설/메타데이터 차단·결정 로그), CPU·메모리·시간 상한·초과 이벤트, 산출물 비밀/PII 검사, 저신뢰 stdio MCP 는 비루트·read-only·env 비움 격리(impl 23rd). gVisor·microVM 은 런타임 미가용 — 요청 시 422 |
@@ -89,9 +89,9 @@ M1 3차에서 추가됨: Manager 내장 콘솔 + `/svc/*` 프록시(허용목록
 | PII 최소화·유출 방지 (PIPA) | **시행(규칙 기반)** — 입력·출력·도구 결과 경계 한국형 PII 마스킹·일관 가명(impl 8th), trace 저장 전 Collector 정화(E8-10), span 본문 기록 정책 기본 redacted(impl 9th), 골든셋 승격 시 마스킹 재적용(impl 10th), 판정 로그 원문 미보관. 이름·주소 NER 은 후속 |
 | 비밀 누출 차단 (OWASP LLM02) | **시행** — span 본문의 API 키·토큰 형식 제거 + `gw.secret_leak_detected` 이벤트 (impl 9th). 가드 경계 비밀 인식기 7종(개인키·AWS·GitHub·Slack·OpenAI·JWT·엔트로피 기반 generic) → `<SECRET_*>` 라벨 + `plt.gr.secret_detected` (impl 27th) |
 | OWASP LLM01 Prompt Injection · ASI01 | **부분** — 규칙 기반 탐지 + spotlighting + 레드팀 게이트. 간접 인젝션: 도구 결과·검색 문서의 숨김 텍스트 제거·지시 청크 격리, MCP 게이트웨이 오염 실행의 외부 쓰기 차단(lethal trifecta, impl 26th·27th). **holdout ASR 0.5 · FPR 0.33 (한계)** — 분류 모델 M2 |
-| OWASP LLM06 Excessive Agency · ASI09 | **시행** — 비가역 도구 HITL(AL-ACT·GR-POL·MCP 승인 규칙), 정책 PDP 도구 인가, 루프 종료 조건·예산. 통합 승인함: operator 이상·요청자 본인 승인 불가·결정 해시 체인 감사·만료 시 deny (impl 18th). 다중 에이전트: 서브에이전트 읽기 전용 강제·쓰기 단일화·중첩 깊이 제한 (impl 17th) |
+| OWASP LLM06 Excessive Agency · ASI09 | **시행** — 비가역 도구 HITL(AL-ACT·GR-POL·MCP 승인 규칙), 정책 PDP 도구 인가, 루프 종료 조건·예산. 통합 승인함: operator 이상·요청자 본인 승인 불가(런 직접 승인 포함)·결정 해시 체인 감사·만료 시 deny (impl 18th). 다중 에이전트: 서브에이전트 읽기 전용 강제·쓰기 단일화·중첩 깊이 제한 (impl 17th) |
 | 격리 코드 실행 (OWASP LLM05 · ASI05) | **시행** — 분석 코드는 전용 샌드박스 서비스: 외부 네트워크 없음·read-only rootfs·cap_drop ALL·no-new-privileges·전용 UID·CPU/메모리/프로세스/파일 rlimit·시간 한도 초과 = 실패 (impl 17th) |
-| SSRF 차단 (OWASP A10) | **시행** — A2A push·알림 webhook 은 https + 공인 주소만, 사설 주소는 허용 호스트 env 로만 (impl 16th·18th) |
+| SSRF 차단 (OWASP A10) | **시행** — A2A push·알림 webhook 은 https + 공인 주소만, 사설 주소는 허용 호스트 env 로만 (impl 16th·18th). 배포 endpoint·agent-proxy 는 등록·연결 시점 모두 IP 를 검사하고 리다이렉트를 따르지 않음(`ATLAS_DEPLOY_ALLOW_HOSTS`) |
 | OWASP MCP03·MCP09 (tool poisoning · Shadow MCP) | **시행** — 설치 전 스캔(≥70 거부), 도구 고정(rug pull 차단), 허용목록 기본 거부 (impl 7th) |
 | 공급망 무결성 (SOC 2 CC8.1 변경관리 · ISO A.8.30 · SLSA) | **시행(CI 정의 + 로컬 리허설)** — 이미지 digest cosign 서명(CI keyless, 리허설은 키쌍 sign·verify·거부 시험), CycloneDX SBOM attest, 승격 전 서명 검증, 재빌드 없는 digest 승격 (impl 12th). 실제 게시·Rekor 기록은 첫 태그 시 |
 | SBOM·라이선스 정책 | **시행** — 이미지·바이너리별 SPDX + CycloneDX, AGPL·SSPL·BUSL 등 거부(OS 패키지는 집계만), grype critical 실패 (impl 12th) |

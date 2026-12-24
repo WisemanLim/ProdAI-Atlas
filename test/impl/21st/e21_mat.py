@@ -12,15 +12,15 @@ import uuid
 import httpx
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "local"
-MAT, EV, G, OB, GR, BL = ("http://127.0.0.1:8017", "http://127.0.0.1:8007", "http://127.0.0.1:8090", "http://127.0.0.1:8006", "http://127.0.0.1:8005",
-                          "http://127.0.0.1:8015")
+MAT, EV, G, OB, GR = "http://127.0.0.1:8017", "http://127.0.0.1:8007", "http://127.0.0.1:8090", "http://127.0.0.1:8006", "http://127.0.0.1:8005"
 M = os.environ.get("ATLAS_MANAGER_HOST_URL", "http://127.0.0.1:8080")
+BL = f"{M}/svc/bl"   # 공용 경로 변경은 Manager 가 확인한 플랫폼 관리자만
 ADMIN, CUR = os.environ["ATLAS_GATEWAY_ADMIN_TOKEN"], os.environ["ATLAS_EV_CURATOR_TOKEN"]
 MH = {"Authorization": f"Bearer {os.environ['ATLAS_TEST_TOKEN']}"} if os.environ.get("ATLAS_TEST_TOKEN") else {}
 GA = {"Authorization": f"Bearer {ADMIN}"}
 N = secrets.token_hex(3)
 P = f"e21-{N}"
-c = httpx.Client(timeout=300)
+c = httpx.Client(timeout=300, headers=MH)
 failed = 0
 
 
@@ -92,7 +92,7 @@ alias = f"e21-chat-{N}"
 c.put(f"{G}/admin/aliases/{alias}", headers=GA, json={"deployments": [{"provider": "mock", "model": "mock-chat", "weight": 1}]})
 cand = c.post(f"{BL}/v1/models/mock-chat-small/candidate", json={"alias": alias, "suites": [{**suite, "name": f"e21c-{N}", "targets": [{**suite["targets"][0], "model": alias}]}], "k": 1}).json()
 c.post(f"{BL}/v1/prompts/e21.system-{N}", json={"template": "you are e21"})
-c.post(f"{BL}/v1/prompts/e21.system-{N}/labels/production", headers=GA, json={"version": 1, "override": True, "reason": "e21 성숙도 시험"})
+c.post(f"{BL}/v1/prompts/e21.system-{N}/labels/production", json={"version": 1, "override": True, "reason": "e21 성숙도 시험"})
 
 # ---- 판정 ----
 a1 = assess()

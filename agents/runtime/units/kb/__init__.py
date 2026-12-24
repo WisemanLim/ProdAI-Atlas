@@ -459,7 +459,7 @@ async def erasure(body: ErasureIn):
         errors["exact_cache"] = str(exc)[:200]
     try:
         async with http(180) as c:
-            r = await c.post(svc("ATLAS_OB_URL", "http://agent-ob:8000") + "/v1/erasure", json={"subject": subj}, headers=otel.inject({}))
+            r = await c.post(svc("ATLAS_OB_URL", "http://agent-ob:8000") + "/v1/erasure", params={"tenant": body.tenant}, json={"subject": subj}, headers=otel.inject({}))
             r.raise_for_status()
             counts["traces"] = r.json()
     except httpx.HTTPError as exc:
@@ -502,14 +502,15 @@ async def evaluate(kb: str, body: EvalIn, tenant: str = "default"):
     gw = svc("ATLAS_GATEWAY_URL", "http://gateway:8080")
     judge = f"kb-rag-{k.name}"
     ds = f"kb-eval-{k.name}"
+    org = {"tenant": tenant}
     rows = []
     async with http(120) as c:
-        if (await c.get(f"{ev}/v1/judges/{judge}")).status_code == 404:
-            await c.post(f"{ev}/v1/judges", json={"name": judge, "mode": "rag", "rubric_md": "주장이 검색 문맥으로 뒷받침되는지", "threshold": 0.8})
-        if (await c.get(f"{ev}/v1/datasets/{ds}/items")).status_code == 404:
-            await c.post(f"{ev}/v1/datasets", json={"name": ds, "description": f"KB {k.name} RAG 평가셋 (X-KB-09)"})
+        if (await c.get(f"{ev}/v1/judges/{judge}", params=org)).status_code == 404:
+            await c.post(f"{ev}/v1/judges", params=org, json={"name": judge, "mode": "rag", "rubric_md": "주장이 검색 문맥으로 뒷받침되는지", "threshold": 0.8})
+        if (await c.get(f"{ev}/v1/datasets/{ds}/items", params=org)).status_code == 404:
+            await c.post(f"{ev}/v1/datasets", params=org, json={"name": ds, "description": f"KB {k.name} RAG 평가셋 (X-KB-09)"})
             for q in body.questions:
-                await c.post(f"{ev}/v1/datasets/{ds}/items", json={"input": {"q": q.q}, "expected_output": {"relevant": q.relevant}, "tags": ["kb-rag"]})
+                await c.post(f"{ev}/v1/datasets/{ds}/items", params=org, json={"input": {"q": q.q}, "expected_output": {"relevant": q.relevant}, "tags": ["kb-rag"]})
         for q in body.questions:
             hits = (await do_search(k, SearchIn(query=q.q, k=body.k, principal=body.principal)))["items"]
             ctx = [h["text"] for h in hits]
@@ -517,7 +518,7 @@ async def evaluate(kb: str, body: EvalIn, tenant: str = "default"):
                 {"role": "system", "content": "문맥만 근거로 답한다."}, {"role": "user", "content": "\n".join(ctx) + f"\n질문: {q.q}"}]},
                 headers={"Authorization": f"Bearer {os.environ.get('ATLAS_GATEWAY_KEY', '')}", "x-atlas-tags": "agent_id:kb,unit_id:X-KB"})
             output = ans.json()["choices"][0]["message"]["content"] if ans.status_code == 200 else ""
-            r = (await c.post(f"{ev}/v1/judges/{judge}/evaluate", json={"output": output, "contexts": ctx, "retrieved_ids": [h["source_uri"] for h in hits],
+            r = (await c.post(f"{ev}/v1/judges/{judge}/evaluate", params=org, json={"output": output, "contexts": ctx, "retrieved_ids": [h["source_uri"] for h in hits],
                                                                          "relevant_ids": q.relevant})).json()
             rows.append({"q": q.q, "faithfulness": r.get("faithfulness"), "context_precision": r.get("context_precision"), "context_recall": r.get("context_recall")})
     agg = {m: round(sum(x[m] or 0 for x in rows) / len(rows), 4) for m in ("faithfulness", "context_precision", "context_recall")}

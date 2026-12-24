@@ -3,7 +3,7 @@
 REST (Gateway pre/post 훅·AL-RUN 도구 경계가 호출):
   POST /v1/guard/check · GET /v1/guard/verdicts · POST /v1/guard/verdicts/{id}/feedback
   POST /v1/guard/exceptions · GET|PUT /v1/guard/policies/{tenant}   (변경 API 는 Bearer ATLAS_GUARD_ADMIN_TOKEN)
-  POST /v1/guard/reveal (역마스킹, 권한 pii:reveal — GR-PII-06) · POST /v1/guard/tune (섀도 판정 PR 곡선·임계값 제안 — GR-IO-09)
+  POST /v1/guard/reveal (역마스킹, Manager 가 서명한 신원의 pii:reveal — GR-PII-06) · POST /v1/guard/tune (섀도 판정 PR 곡선·임계값 제안 — GR-IO-09)
 A2A skill: guardrail.check
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from atlas_agent_core import (
@@ -30,6 +30,13 @@ from atlas_agent_core import (
     TaskContext,
     events,
     secrets,
+)
+from atlas_agent_core.tenancy import (
+    PII_REVEAL,
+    adopt_tenant,
+    current_identity,
+    has_scope,
+    tenant_scope,
 )
 from units import gr_jb, gr_pii, gr_pol
 from units.gr_io import pipeline
@@ -206,20 +213,21 @@ async def put_policy(tenant: str, bundle: dict[str, Any], authorization: str | N
 # ---- 역마스킹 (GR-PII-06) ----
 
 class RevealRequest(BaseModel):
-    tenant: str = "default"
+    tenant: str | None = None
     session: str
     contents: list[str]
-    principal: dict[str, Any] = {}
 
 
 TOKEN_RE = re.compile(r"<\s*([A-Z_]+?)\s*[_ ]\s*(\d+)\s*>")
 
 
-@router.post("/reveal")
+@router.post("/reveal", dependencies=[Depends(tenant_scope("gr"))])
 async def reveal(req: RevealRequest):
-    """출력 경계에서 가명 → 원문 복원. 권한 pii:reveal 이 없으면 그대로(마스킹 유지). LLM 이 토큰을 띄어 쓴 변형도 찾는다."""
-    perms = set(req.principal.get("permissions") or [])
-    rows = {r.token: r for r in vault_load(engine(), req.tenant, req.session)}
+    """출력 경계에서 가명 → 원문 복원. 권한은 Manager 가 서명한 신원의 pii:reveal 만 본다 — 없으면 그대로(마스킹 유지).
+    LLM 이 토큰을 띄어 쓴 변형도 찾는다."""
+    tenant, who = adopt_tenant(req.tenant), current_identity.get()
+    allowed = has_scope(who, PII_REVEAL)
+    rows = {r.token: r for r in vault_load(engine(), tenant, req.session)}
     key = await secrets.get("guard-secret", env="ATLAS_GUARD_SECRET", dev_default="atlas-dev-guard-secret")
     found: list[str] = []
 
@@ -229,18 +237,18 @@ async def reveal(req: RevealRequest):
         if r is None or r.entity_type.startswith(gr_pii.SECRET_PREFIX):
             return m.group(0)
         found.append(tok)
-        if "pii:reveal" not in perms:
+        if not allowed:
             return m.group(0)
         raw = base64.b64decode(r.ciphertext)
-        return AESGCM(vault_key(key, req.tenant)).decrypt(raw[:12], raw[12:], f"{req.tenant}|{req.session}|{r.token}".encode()).decode()
+        return AESGCM(vault_key(key, tenant)).decrypt(raw[:12], raw[12:], f"{tenant}|{req.session}|{r.token}".encode()).decode()
 
     out = [TOKEN_RE.sub(sub, c) for c in req.contents]
-    revealed = "pii:reveal" in perms and bool(found)
-    vid = store().add_verdict(req.tenant, "output", "reveal" if revealed else "reveal_denied", hashlib.sha256(json.dumps(req.contents).encode()).hexdigest(),
-                              sorted({t.strip("<>").rsplit("_", 1)[0] for t in found}), [{"checker": "reveal", "principal": req.principal.get("sub"),
-                                                                                        "tokens": len(found), "allowed": "pii:reveal" in perms}], "reveal")
+    revealed = allowed and bool(found)
+    vid = store().add_verdict(tenant, "output", "reveal" if revealed else "reveal_denied", hashlib.sha256(json.dumps(req.contents).encode()).hexdigest(),
+                              sorted({t.strip("<>").rsplit("_", 1)[0] for t in found}), [{"checker": "reveal", "principal": (who or {}).get("sub"),
+                                                                                        "tokens": len(found), "allowed": allowed}], "reveal")
     return {"contents": out, "revealed": revealed, "tokens": len(found), "verdict_id": vid,
-            **({} if "pii:reveal" in perms else {"reason": "권한 pii:reveal 없음 — 마스킹 유지"})}
+            **({} if allowed else {"reason": "권한 pii:reveal 없음 — 마스킹 유지"})}
 
 
 # ---- 임계값 튜닝 (GR-IO-09) ----

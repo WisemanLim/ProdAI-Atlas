@@ -34,3 +34,32 @@ def rpc(client):
 def send(rpc, text, **params):
     msg = {"role": "ROLE_USER", "parts": [{"text": text}], **params.pop("message", {})}
     return rpc("SendMessage", {"message": msg, **params})
+
+
+@pytest.fixture
+def manager(monkeypatch):
+    """Manager 가 있는 배포 흉내 — JWKS 를 시험 키로 바꾸고 Manager 가 서명하는 토큰을 만든다."""
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from atlas_agent_core import tenancy
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    class Jwks:
+        def get_signing_key_from_jwt(self, token):
+            return type("K", (), {"key": key.public_key()})()
+    monkeypatch.setenv("ATLAS_A2A_JWKS_URL", "http://manager.test/.well-known/jwks.json")
+    monkeypatch.setattr(tenancy, "_jwks", lambda url: Jwks())
+    monkeypatch.setattr(tenancy.jwt, "PyJWKClient", lambda *a, **kw: Jwks())   # 이 뒤에 만드는 앱의 A2A 검증
+
+    class Manager:
+        def token(self, org, aud, sub="u1", scope="", signer=key):
+            now = int(time.time())
+            return jwt.encode({"iss": "atlas-manager", "sub": sub, "aud": [aud], "atlas_org": org, "scope": scope, "iat": now, "exp": now + 60},
+                              signer, algorithm="ES256")
+
+        def identity(self, svc, org, scope="", **kw):
+            return {"X-Atlas-Org": org, "X-Atlas-Identity": self.token(org, f"svc:{svc}", scope=scope, **kw)}
+    return Manager()

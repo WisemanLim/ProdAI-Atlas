@@ -13,6 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"atlas-manager/internal/events"
+	"atlas-manager/internal/netguard"
+	"atlas-manager/internal/notify"
 	"atlas-manager/internal/store"
 )
 
@@ -31,7 +33,8 @@ func newTestServer(t *testing.T) (*Server, *events.Recorder) {
 		t.Fatal(err)
 	}
 	rec := &events.Recorder{}
-	return &Server{DB: db, Events: rec, Env: "test", Engine: "sqlite", Proxy: http.DefaultClient}, rec
+	return &Server{DB: db, Events: rec, Env: "test", Engine: "sqlite", Proxy: http.DefaultClient,
+		Agents: netguard.New(notify.Hosts("127.0.0.1,agent,x"))}, rec
 }
 
 func do(t *testing.T, h http.Handler, method, path, body string) (*httptest.ResponseRecorder, map[string]any) {

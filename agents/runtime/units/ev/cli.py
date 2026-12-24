@@ -27,10 +27,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--file")
     ap.add_argument("--approve", action="store_true")
     ap.add_argument("--snapshot", action="store_true")
+    ap.add_argument("--tenant", default="default", help="데이터셋·실행이 속하는 조직")
     ap.add_argument("--input-schema", help="seed: 새 데이터셋의 입력 JSON Schema (JSON 문자열)")
     a = ap.parse_args(argv)
     try:
-        with httpx.Client(base_url=a.server, timeout=600) as c:
+        with httpx.Client(base_url=a.server, timeout=600, params={"tenant": a.tenant}) as c:
             if a.cmd == "seed":
                 return seed(c, a)
             text = Path(a.suite).read_text(encoding="utf-8")

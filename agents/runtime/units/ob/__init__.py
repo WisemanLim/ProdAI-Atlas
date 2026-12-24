@@ -1,4 +1,5 @@
 """OB-TRACE·OB-DEBUG·OB-DASH 관측 서비스 — ClickHouse(otel_traces) 조회 API + SLO·경보 (FR-OB-TRACE-03·07, OB-DEBUG-01, OB-DASH-01·03·04·05).
+모든 조회·정의는 요청 조직(tenancy.tenant_scope) 것만 다룬다.
 
 GET  /v1/traces?q=&since=&limit=        trace 검색 (필터 DSL)
 GET  /v1/traces/{id}                    span 트리·워터폴·위임 그래프
@@ -20,10 +21,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from atlas_agent_core import AgentSpec, InputRequired, Skill, TaskContext, otel
+from atlas_agent_core.tenancy import current_tenant, tenant_scope
 from units.ob import queries
 from units.ob.ch import ClickHouse
 from units.ob.dsl import DslError, compile_query
@@ -40,27 +42,27 @@ def ch() -> ClickHouse:
 
 
 def store() -> ObStore:
-    return ObStore(agent.resources["engine"])
+    return ObStore(agent.resources["engine"], current_tenant.get())
 
 
 def bad_request(exc: Exception) -> HTTPException:
     return HTTPException(422, str(exc))
 
 
-router = APIRouter(prefix="/v1", tags=["observability"])
+router = APIRouter(prefix="/v1", tags=["observability"], dependencies=[Depends(tenant_scope("ob"))])
 
 
 @router.get("/traces")
 async def list_traces(q: str = "", since: int = Query(3600, ge=60, le=30 * 86400), limit: int = Query(50, ge=1, le=500)):
     try:
-        return {"items": await queries.search(ch(), q, since, limit), "query": q}
+        return {"items": await queries.search(ch(), current_tenant.get(), q, since, limit), "query": q}
     except DslError as exc:
         raise bad_request(exc) from exc
 
 
 @router.get("/traces/{trace_id}")
 async def get_trace(trace_id: str):
-    rows = await queries.spans(ch(), trace_id)
+    rows = await queries.spans(ch(), current_tenant.get(), trace_id)
     if not rows:
         raise HTTPException(404, "trace not found")
     return {"trace_id": trace_id, **queries.tree(rows)}
@@ -68,7 +70,7 @@ async def get_trace(trace_id: str):
 
 @router.get("/traces/{trace_id}/io")
 async def get_trace_io(trace_id: str):
-    rows = await queries.spans(ch(), trace_id)
+    rows = await queries.spans(ch(), current_tenant.get(), trace_id)
     if not rows:
         raise HTTPException(404, "trace not found")
     return {"trace_id": trace_id, **queries.trace_io(rows)}
@@ -76,7 +78,7 @@ async def get_trace_io(trace_id: str):
 
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str):
-    return {"session_id": session_id, "traces": await queries.session(ch(), session_id)}
+    return {"session_id": session_id, "traces": await queries.session(ch(), current_tenant.get(), session_id)}
 
 
 class Replay(BaseModel):
@@ -89,7 +91,7 @@ class Replay(BaseModel):
 @router.post("/replay")
 async def replay(body: Replay):
     """trace → Playground (FR-OB-DEBUG-01): 기록된 입력 메시지로 다른 모델·파라미터를 돌려 원본과 나란히 비교."""
-    rows = await queries.spans(ch(), body.trace_id)
+    rows = await queries.spans(ch(), current_tenant.get(), body.trace_id)
     chats = [r for r in rows if r["name"].startswith("chat ") and r["service"] == "atlas-gateway"]
     span = next((r for r in chats if r["span_id"] == body.span_id), None) if body.span_id else (chats[0] if chats else None)
     if span is None:
@@ -123,7 +125,7 @@ async def replay(body: Replay):
 async def dashboard(since: int = Query(3600, ge=60, le=30 * 86400), group_by: str | None = None):
     if group_by and group_by not in queries.GROUPS:
         raise HTTPException(422, f"group_by: {', '.join(queries.GROUPS)}")
-    return await queries.llm_dashboard(ch(), since, group_by)
+    return await queries.llm_dashboard(ch(), current_tenant.get(), since, group_by)
 
 
 class ErasureIn(BaseModel):
@@ -133,20 +135,14 @@ class ErasureIn(BaseModel):
 @router.post("/erasure")
 async def erasure(body: ErasureIn):
     """삭제권 전파 (FR-X-KB-08): 주체 식별자가 들어간 span 속성 값을 '[erased]' 로 바꾼다(동기 mutation). 반환 = 영향 span 수."""
-    where = "position(toString(SpanAttributes), {s:String}) > 0"
-    rows = await ch().query(f"SELECT count() AS n FROM otel_traces WHERE {where}", {"s": body.subject})
-    n = int(rows[0]["n"]) if rows else 0
-    if n:
-        await ch().command(f"ALTER TABLE otel_traces UPDATE SpanAttributes = mapApply((k, v) -> (k, replaceAll(v, {{s:String}}, '[erased]')), SpanAttributes) "
-                           f"WHERE {where} SETTINGS mutations_sync = 2", {"s": body.subject})
-    left = await ch().query(f"SELECT count() AS n FROM otel_traces WHERE {where}", {"s": body.subject})
-    return {"store": "traces", "matched": n, "remaining": int(left[0]["n"]) if left else 0}
+    matched, remaining = await queries.erase(ch(), current_tenant.get(), body.subject)
+    return {"store": "traces", "matched": matched, "remaining": remaining}
 
 
 @router.get("/costs")
 async def costs(group_by: str = "agent", since: int = Query(86400, ge=60, le=30 * 86400)):
     try:
-        return {"group_by": group_by, "items": await queries.costs(ch(), since, group_by)}
+        return {"group_by": group_by, "items": await queries.costs(ch(), current_tenant.get(), since, group_by)}
     except ValueError as exc:
         raise bad_request(exc) from exc
 
@@ -186,7 +182,7 @@ async def slo_status(sid: str) -> dict[str, Any]:
     budget = 1 - s.objective
     out: dict[str, Any] = {"id": s.id, "name": s.name, "objective": s.objective, "windows": {}}
     for label, secs in {**WINDOWS, f"{s.window_days}d": s.window_days * 86400}.items():
-        total, bad = await queries.sli_counts(ch(), s.kind, s.threshold_ms, s.filter, secs)
+        total, bad = await queries.sli_counts(ch(), current_tenant.get(), s.kind, s.threshold_ms, s.filter, secs)
         frac = bad / total if total else 0.0
         out["windows"][label] = {"total": total, "bad": bad, "sli": round(1 - frac, 6), "burn_rate": round(frac / budget, 3)}
     w = out["windows"][f"{s.window_days}d"]
@@ -231,15 +227,15 @@ async def rule_value(rule) -> tuple[bool, float, list[str]]:
         st = await slo_status(e["slo_id"])
         short, long_ = st["windows"]["1h"]["burn_rate"], st["windows"]["6h"]["burn_rate"]
         s = store().slo(e["slo_id"])
-        traces = await queries.bad_examples(ch(), s.kind, s.threshold_ms, s.filter, 3600)
+        traces = await queries.bad_examples(ch(), current_tenant.get(), s.kind, s.threshold_ms, s.filter, 3600)
         return short > float(e.get("short", 14.4)) and long_ > float(e.get("long", 6)), short, traces
     secs = WINDOWS.get(e.get("window", "1h"), 3600)
-    dash = await queries.llm_dashboard(ch(), secs, None)
+    dash = await queries.llm_dashboard(ch(), current_tenant.get(), secs, None)
     row = dash["summary"][0] if dash["summary"] else {"error_rate": 0, "p95_ms": 0, "cost_usd": 0}
     v = float(row[e["metric"]])
     hit = v > float(e["value"]) if e.get("op", ">") == ">" else v < float(e["value"])
     kind = "error_rate" if e["metric"] == "error_rate" else "latency"
-    traces = await queries.bad_examples(ch(), kind, float(e["value"]) if e["metric"] == "p95_ms" else None,
+    traces = await queries.bad_examples(ch(), current_tenant.get(), kind, float(e["value"]) if e["metric"] == "p95_ms" else None,
                                         'service = "atlas-gateway" AND name ~ "chat "', secs)
     return hit, v, traces
 
@@ -253,10 +249,12 @@ async def send_webhook(url: str, payload: dict[str, Any]) -> str:
         return "failed"
 
 
-async def evaluate_rules() -> list[dict[str, Any]]:
-    """경보 평가 — 상태가 바뀔 때만 알린다(중복 묶음). 경보에 대표 trace 링크 최대 5개 (FR-OB-DASH-04)."""
+async def evaluate_rules(tenant: str | None = None) -> list[dict[str, Any]]:
+    """경보 평가 — 상태가 바뀔 때만 알린다(중복 묶음). 경보에 대표 trace 링크 최대 5개 (FR-OB-DASH-04).
+    tenant 를 생략하면(주기 평가) 모든 조직의 규칙을 각자의 조직 범위로 평가한다."""
     out = []
-    for r in store().rules():
+    for r in ObStore(agent.resources["engine"], tenant).rules():
+        current_tenant.set(r.tenant)
         try:
             hit, value, traces = await rule_value(r)
         except Exception as exc:  # noqa: BLE001 — 규칙 하나의 오류가 평가 전체를 막지 않는다
@@ -277,7 +275,7 @@ async def evaluate_rules() -> list[dict[str, Any]]:
 
 @router.post("/alerts/evaluate")
 async def evaluate_now():
-    return {"transitions": await evaluate_rules()}
+    return {"transitions": await evaluate_rules(current_tenant.get())}
 
 
 @router.get("/alerts/events")
@@ -319,7 +317,7 @@ async def ch_ready() -> None:
 async def search_skill(ctx: TaskContext) -> dict[str, Any]:
     if "q" not in ctx.data and not ctx.text:
         raise InputRequired("data.q(검색 DSL) 가 필요합니다")
-    return {"items": await queries.search(ch(), ctx.data.get("q", ctx.text), int(ctx.data.get("since", 3600)), int(ctx.data.get("limit", 20)))}
+    return {"items": await queries.search(ch(), ctx.tenant, ctx.data.get("q", ctx.text), int(ctx.data.get("since", 3600)), int(ctx.data.get("limit", 20)))}
 
 
 agent = AgentSpec.from_file(MANIFEST, description="OB-TRACE — trace 검색·트리·세션, 재실행 비교, LLM 대시보드·비용·SLO·경보.",

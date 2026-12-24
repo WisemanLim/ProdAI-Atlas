@@ -59,7 +59,7 @@ export function Reports({ route }: { route: Route }) {
           <ErrorLine error={anomalies.error} />
           {!anomalies.data?.items.length ? <Empty>탐지된 이상 없음</Empty> : (
             <ul className="list">{anomalies.data.items.map((a) => <li key={a.id}><b>{a.agent_id}</b> {a.meter} {a.value} (평균 {a.mean}, z={a.z}) <small>{fmtTime(a.window_start)}</small>
-              {a.traces.slice(0, 3).map((t) => <a key={t} href={svcUrl("ob", "/v1/traces", { request_id: t })}> {t.slice(0, 8)}</a>)}</li>)}</ul>)}
+              {a.traces.slice(0, 3).map((t) => <a key={t} href={svcUrl("ob", "/v1/traces", { org: route.org, request_id: t })}> {t.slice(0, 8)}</a>)}</li>)}</ul>)}
           <h3>SIEM 싱크</h3>
           {!sinks.data?.items.length ? <Empty>싱크 없음</Empty> : (
             <ul className="list">{sinks.data.items.map((s) => <li key={s.id}><b>{s.id}</b> {s.type} · 전송 {s.sent} · 버퍼 {s.buffered}{s.last_error && <span className="r-fail"> {s.last_error}</span>}</li>)}</ul>)}
