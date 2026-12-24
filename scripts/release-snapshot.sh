@@ -9,8 +9,8 @@ restore() { rm -rf "$UI"; mkdir -p "$UI"; cp -R "$backup/." "$UI/"; rm -rf "$bac
 trap restore EXIT
 echo "== console build"
 # 호스트(macOS) node_modules 는 익명 볼륨으로 가린다 — 리눅스용 의존성은 컨테이너 안에서 설치
-docker run --rm -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -v "$PWD/apps/console":/c -v /c/node_modules -w /c node:22-alpine \
-  sh -c "corepack enable >/dev/null && pnpm install --frozen-lockfile --silent && pnpm build >/dev/null"
+docker run --rm -e CI=true -v "$PWD/apps/console":/c -v /c/node_modules -w /c node:26-alpine \
+  sh -c "npm install -g pnpm@10.18.0 >/dev/null && pnpm install --frozen-lockfile --silent && pnpm build >/dev/null"
 rm -rf "$UI"; mkdir -p "$UI"; cp -R apps/console/dist/. "$UI/"
 echo "== goreleaser snapshot ($VERSION)"
 docker run --rm -e GOTOOLCHAIN=auto -e ATLAS_VERSION="$VERSION" -v "$PWD":/repo -v prodai-atlas-local_gomod:/go/pkg/mod -w /repo/apps/manager \
