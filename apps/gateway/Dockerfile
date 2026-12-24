@@ -1,5 +1,5 @@
 # atlas-gateway — go-gin (multi-stage: dev = local 모드, runtime = prod 모드)
-FROM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS dev
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS dev
 WORKDIR /src
 ENV GOFLAGS=-mod=mod
 COPY go.mod go.sum* ./
@@ -10,7 +10,7 @@ EXPOSE 8080
 CMD ["sh", "-c", "go mod tidy && go run ./cmd/server"]
 
 # 멀티아치: 빌드 호스트 아키텍처에서 크로스 컴파일 (에뮬레이션 없음)
-FROM --platform=$BUILDPLATFORM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 ARG VERSION=0.0.0-dev TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -19,7 +19,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/server
 
 # make db-* 타겟이 컨테이너 셸을 쓰므로 distroless 대신 alpine (정적 바이너리)
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="atlas-gateway" org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://github.com/prodai/atlas" org.opencontainers.image.licenses="Apache-2.0" \
