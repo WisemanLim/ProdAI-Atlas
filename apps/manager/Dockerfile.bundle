@@ -1,6 +1,6 @@
 # atlas-manager 번들 — 콘솔 SPA 를 embed.FS 로 내장한 단일 바이너리 (FR-PLT-CON-01 · PLT-PKG-03). 빌드 컨텍스트: apps/
 # dev = local 모드(go run, 소스 바인드 — 콘솔은 :5173 별도), runtime = prod 모드
-FROM golang:1.26 AS dev
+FROM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS dev
 WORKDIR /src
 ENV GOFLAGS=-mod=mod
 COPY manager/go.mod manager/go.sum* ./
@@ -9,15 +9,15 @@ COPY manager/ ./
 EXPOSE 8080
 CMD ["sh", "-c", "go mod tidy && go run ./cmd/server"]
 
-FROM --platform=$BUILDPLATFORM node:22-alpine AS console
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS console
 WORKDIR /console
 RUN corepack enable
-COPY console/package.json console/pnpm-lock.yaml* ./
+COPY console/package.json console/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY console/ ./
 RUN pnpm build
 
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 ARG VERSION=0.0.0-dev TARGETOS TARGETARCH
 WORKDIR /src
 COPY manager/go.mod manager/go.sum ./
@@ -26,7 +26,7 @@ COPY manager/ ./
 COPY --from=console /console/dist ./internal/ui/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/server ./cmd/server
 
-FROM alpine:3.20 AS runtime
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS runtime
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="atlas-manager" org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://github.com/prodai/atlas" org.opencontainers.image.licenses="Apache-2.0" \

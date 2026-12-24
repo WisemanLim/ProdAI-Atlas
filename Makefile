@@ -67,8 +67,10 @@ preflight:  ## Docker·Compose v2·환경 파일 점검 / check docker, compose 
 
 ## --- 모드별 수명주기 / lifecycle per mode ---
 $(MODES:%=%-all): %-all:
+	@ALLOW_DEV_TOKENS=$(ALLOW_DEV_TOKENS) sh scripts/check-dev-tokens.sh .env.$*
 	$(DC_$*) up -d
 $(MODES:%=%-build): %-build:
+	@ALLOW_DEV_TOKENS=$(ALLOW_DEV_TOKENS) sh scripts/check-dev-tokens.sh .env.$*
 	$(DC_$*) up -d --build
 $(MODES:%=%-logs): %-logs:
 	$(DC_$*) logs -f $(SVC)

@@ -43,6 +43,7 @@ fn main() {
                 .sidecar("atlas-manager")?
                 .env("ATLAS_LISTEN", format!("127.0.0.1:{port}"))
                 .env("APP_ENV", "desktop")
+                .env("ATLAS_AUTH_MODE", "off") // 단일 사용자·loopback 전용 — Manager 가 다른 주소에서는 거부
                 .env("GIN_MODE", "release")
                 .env("ATLAS_DEPLOY_ALLOW_HOSTS", "127.0.0.1,localhost") // 이 PC 에서 띄운 에이전트 등록
                 .env("DB_ENGINE", "sqlite")

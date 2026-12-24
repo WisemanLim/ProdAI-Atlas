@@ -24,8 +24,10 @@ services:
       ATLAS_PROBE_INTERVAL: ${ATLAS_PROBE_INTERVAL:-5s}   # 배포 헬스 폴링 주기 (FR-PLT-MGR-05)
       # 콘솔이 같은 출처로 부르는 플랫폼 서비스 (/svc/{name}/*)
       ATLAS_SVC_URLS: gw=http://gateway:8080,ob=http://agent-ob:8000,ev=http://agent-ev:8000,gr=http://agent-gr:8000,mcpreg=http://agent-mcp-reg:8000,alrun=http://agent-al-run:8000,bl=http://agent-bl:8000,mat=http://agent-mat:8000,kb=http://agent-kb:8000,sbx=http://agent-sbx:8000,mkt=http://agent-mkt:8000,rpt=http://agent-rpt:8000,mcpgw=http://agent-mcp-gw:8000
-      # 인증·인가 (PLT-IAM): off = 로컬 개발(모두 관리자) · oidc = Keycloak 토큰 또는 API 키 필수
-      ATLAS_AUTH_MODE: ${ATLAS_AUTH_MODE:-off}
+      # 인증·인가 (PLT-IAM): oidc(기본) = Keycloak 토큰 또는 API 키 필수 · off = 로컬 개발(모두 관리자) — .env.local 처럼 명시하고 BIND_HOST 가 loopback 일 때만
+      ATLAS_AUTH_MODE: ${ATLAS_AUTH_MODE:-oidc}
+      ATLAS_PUBLISH_HOST: ${BIND_HOST:-127.0.0.1}   # 호스트에 게시한 주소 — off 모드 loopback 검사용
+      ATLAS_ALLOWED_HOSTS: ${ATLAS_ALLOWED_HOSTS:-manager}   # off 모드에서 loopback 말고 받을 Host (컨테이너 서비스 이름) — DNS 리바인딩 차단
       ATLAS_OIDC_ISSUER: ${ATLAS_KEYCLOAK_URL:-http://127.0.0.1:8180}/realms/atlas   # 브라우저가 보는 issuer
       ATLAS_OIDC_JWKS_URL: http://keycloak:8080/realms/atlas/protocol/openid-connect/certs   # 컨테이너가 닿는 JWKS
       ATLAS_FGA_URL: http://openfga:8080

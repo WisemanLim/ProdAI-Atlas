@@ -22,7 +22,8 @@ const (
 
 var publicPaths = map[string]bool{"/api/v1/openapi.json": true, "/api/v1/catalog/units": true, "/api/v1/auth/config": true}
 
-func (s *Server) authOn() bool { return s.AuthMode == AuthOIDC }
+// authOn 은 명시적 off 가 아니면 참이다 (모르는 값·미설정 = 인증 필요).
+func (s *Server) authOn() bool { return s.AuthMode != AuthOff }
 
 func bearer(c *gin.Context) string {
 	if after, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer "); ok {

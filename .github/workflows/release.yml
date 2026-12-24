@@ -12,11 +12,7 @@ on:
       promote_to:   { description: "승격 대상 채널 (beta|stable)", required: false }
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write        # cosign keyless (Sigstore OIDC)
-  attestations: write
-  pull-requests: write
+  contents: read
 
 env:
   REGISTRY: ghcr.io/${{ github.repository_owner }}
@@ -25,13 +21,14 @@ jobs:
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions: { contents: write, pull-requests: write }
     outputs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
       version: ${{ steps.rp.outputs.major }}.${{ steps.rp.outputs.minor }}.${{ steps.rp.outputs.patch }}
     steps:
       - id: rp
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -56,6 +53,7 @@ jobs:
     needs: [meta]
     if: always() && needs.meta.result == 'success'
     runs-on: ubuntu-latest
+    permissions: { contents: read, packages: write, id-token: write }   # id-token = cosign keyless (Sigstore OIDC)
     strategy:
       fail-fast: false
       matrix:
@@ -66,13 +64,13 @@ jobs:
           - { image: atlas-agent-runtime, context: agents/runtime, file: agents/runtime/Dockerfile }
           - { image: atlas-sandbox,       context: agents/sandbox, file: agents/sandbox/Dockerfile }
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -82,11 +80,11 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ matrix.image }}:${{ needs.meta.outputs.version }}
           push: true
           provenance: mode=max
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
       - name: cosign keyless sign (digest)
         run: cosign sign --yes "${REGISTRY}/${{ matrix.image }}@${{ steps.build.outputs.digest }}"
       - name: SBOM (SPDX + CycloneDX)
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
           image: ${{ env.REGISTRY }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}
           format: cyclonedx-json
@@ -97,7 +95,7 @@ jobs:
       - name: license check
         run: python3 scripts/license-check.py "${{ matrix.image }}.cdx.json"
       - name: vulnerability scan (grype)
-        uses: anchore/scan-action@v6
+        uses: anchore/scan-action@1638637db639e0ade3258b51db49a9a137574c3e # v6.5.1
         with:
           image: ${{ env.REGISTRY }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}
           fail-build: true
@@ -107,19 +105,20 @@ jobs:
     needs: [meta, release-please]
     if: always() && needs.meta.outputs.channel == 'beta'
     runs-on: ubuntu-latest
+    permissions: { contents: write, id-token: write }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - name: console → Manager embed
         working-directory: apps/console
         run: corepack enable && pnpm install --frozen-lockfile && pnpm build && rm -rf ../manager/internal/ui/dist && cp -R dist ../manager/internal/ui/dist
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with: { go-version: "1.26" }
-      - uses: anchore/sbom-action/download-syft@v0
-      - uses: sigstore/cosign-installer@v3
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           version: "~> v2"
           workdir: apps/manager
@@ -139,9 +138,10 @@ jobs:
     needs: [meta, release-please]
     if: always() && needs.meta.outputs.channel == 'beta'
     runs-on: ubuntu-latest
+    permissions: { contents: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: wheel (prodai-agents)
         working-directory: agents/runtime
         run: uv build --wheel --out-dir ../../dist/wheel
@@ -162,13 +162,14 @@ jobs:
           - { os: windows-latest, args: "" }
           - { os: ubuntu-22.04,   args: "" }
     runs-on: ${{ matrix.os }}
+    permissions: { contents: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}" }
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: "${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}" }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with: { go-version: "1.26" }
       - if: matrix.os == 'ubuntu-22.04'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -176,7 +177,7 @@ jobs:
         shell: bash
         run: bash apps/desktop/scripts/prepare.sh ${{ matrix.os == 'macos-latest' && 'universal' || '' }}
         env: { ATLAS_VERSION: "${{ needs.meta.outputs.version }}" }
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         with:
           projectPath: apps/desktop
           tagName: ${{ needs.release-please.outputs.tag }}
@@ -192,10 +193,11 @@ jobs:
     needs: [meta, images]
     if: always() && needs.images.result == 'success'
     runs-on: ubuntu-latest
+    permissions: { contents: write, packages: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - run: |
           ATLAS_REGISTRY=$REGISTRY python3 scripts/channels.py set ${{ needs.meta.outputs.channel }} ${{ needs.meta.outputs.version }}
@@ -203,18 +205,19 @@ jobs:
           for img in atlas-manager atlas-gateway atlas-console atlas-agent-runtime atlas-sandbox; do
             docker buildx imagetools create -t "$REGISTRY/$img:${{ needs.meta.outputs.channel }}" "$REGISTRY/$img:${{ needs.meta.outputs.version }}"
           done
-      - uses: stefanzweifel/git-auto-commit-action@v5
+      - uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with: { commit_message: "chore(release): channel ${{ needs.meta.outputs.channel }} = ${{ needs.meta.outputs.version }}", file_pattern: deploy/channels.json }
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.promote_from != ''
     runs-on: ubuntu-latest
+    permissions: { contents: write, packages: write }
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
       - name: 서명 검증 후 승격
         run: |
           for img in atlas-manager atlas-gateway atlas-console atlas-agent-runtime atlas-sandbox; do
@@ -223,5 +226,5 @@ jobs:
               --certificate-identity-regexp "^https://github.com/${{ github.repository }}/.github/workflows/release.yml@"
           done
           ATLAS_REGISTRY=$REGISTRY python3 scripts/channels.py promote ${{ inputs.promote_from }} ${{ inputs.promote_to }}
-      - uses: stefanzweifel/git-auto-commit-action@v5
+      - uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5.2.0
         with: { commit_message: "chore(release): promote ${{ inputs.promote_from }} → ${{ inputs.promote_to }}", file_pattern: deploy/channels.json }

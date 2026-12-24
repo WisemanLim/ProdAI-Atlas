@@ -99,7 +99,7 @@ func Preflight(v Values) []Check {
 func Install(ctx context.Context, v Values, w io.Writer) error {
 	switch v.Mode {
 	case "local":
-		fmt.Fprintln(w, "local 모드 (개발자·데모): 1) atlas-manager 단일 바이너리 실행 — DB_ENGINE=sqlite DATABASE_URL=file:./atlas.db ./atlas-manager")
+		fmt.Fprintln(w, "local 모드 (개발자·데모): 1) atlas-manager 단일 바이너리 실행 — ATLAS_AUTH_MODE=off ATLAS_LISTEN=127.0.0.1:8080 DB_ENGINE=sqlite DATABASE_URL=file:./atlas.db ./atlas-manager")
 		fmt.Fprintln(w, "                          2) uv tool install prodai-agents && atlas-agent serve --unit units.al_plan --port 8000")
 		fmt.Fprintln(w, "로컬 프로세스 드라이버(감독·자동 포트, FR-PLT-DEP-01)는 후속 — 지금은 수동 실행 안내만 제공")
 		return nil

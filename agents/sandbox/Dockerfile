@@ -1,5 +1,5 @@
 # atlas-sandbox — 코드 실행 격리 (FR-MA-ANL-01·05 · X-SBX-01·02). Python(pandas)·Node·sh, 비루트.
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="atlas-sandbox" org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://github.com/prodai/atlas" org.opencontainers.image.licenses="Apache-2.0" \

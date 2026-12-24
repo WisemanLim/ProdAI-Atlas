@@ -67,6 +67,8 @@ Local env values are development-only for the mock provider (not real credential
 
 ## Identity, access and secrets (M2)
 
+- **Auth mode**: `ATLAS_AUTH_MODE` defaults to `oidc`; unknown values stop the Manager. `off` (everyone is a platform admin) must be set explicitly, as `.env.local` does, and is refused unless `APP_ENV` is local and the address (`BIND_HOST` / `ATLAS_LISTEN`) is loopback. `off` mode also checks `Host` and `Origin` (DNS rebinding, cross-site requests): only loopback, IP addresses and `ATLAS_ALLOWED_HOSTS` (comma separated, `manager` in compose) pass.
+- **Development tokens**: the values in `.env.local` are public. `make local-all` / `local-build` stop when `BIND_HOST` is not loopback and they are still in place; replace them, or set `ALLOW_DEV_TOKENS=1`.
 - **Sign-in**: the console uses Keycloak Authorization Code + PKCE; the CLI uses `atlas login` (device code, credentials stored with mode 0600); CI uses the `atlas-ci` service account; API keys look like `atl_{env}_{ulid}_{secret}` and require scopes and an expiry of at most 365 days.
 - **Roles (OpenFGA)**: org-owner, org-admin, billing, auditor, viewer, project-admin, agent-developer, deployer, operator, env-deployer. Platform admins hold the Keycloak realm role `platform-admin`.
 - **Isolation**: the org context comes from `?org=`, `X-Atlas-Org` or the token's `atlas_org` claim; app-level filters plus PostgreSQL RLS; the agent proxy enforces `params.tenant` and attaches an ES256 tenant JWT that agents verify.
