@@ -1,5 +1,5 @@
 # atlas-manager — go-gin (multi-stage: dev = local 모드, runtime = prod 모드)
-FROM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS dev
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS dev
 WORKDIR /src
 ENV GOFLAGS=-mod=mod
 COPY go.mod go.sum* ./
@@ -10,7 +10,7 @@ EXPOSE 8080
 CMD ["sh", "-c", "go mod tidy && go run ./cmd/server"]
 
 # go.mod·go.sum 그대로 빌드 — dev 의 go mod tidy 를 거치지 않는다
-FROM golang:1.26@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 ARG VERSION=0.0.0-dev
 WORKDIR /src
 COPY go.mod go.sum ./
