@@ -39,6 +39,7 @@ type Server struct {
 	Version  string
 	// PLT-IAM · PLT-TEN (M2)
 	AuthMode   string         // off | oidc
+	Hosts      []string       // off 모드에서 loopback 말고 허용할 Host 이름 (ATLAS_ALLOWED_HOSTS)
 	OIDC       *iam.OIDC      // AuthMode=oidc 일 때 토큰 검증
 	OIDCPublic gin.H          // 콘솔 로그인 설정 {issuer, clientId}
 	FGA        *iam.FGA       // nil 이면 사용자 인가 불가(플랫폼 관리자·API 키만)
@@ -54,7 +55,7 @@ const defaultProject = "default"
 // Router 는 gin 라우터를 만든다.
 func (s *Server) Router() *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(gin.Recovery(), s.openModeGuard)
 	r.GET("/health", s.health)
 	r.GET("/.well-known/jwks.json", s.jwks)
 	v1 := r.Group("/api/v1", s.authenticate, s.txMiddleware)

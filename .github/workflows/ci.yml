@@ -2,6 +2,8 @@ name: ci
 on:
   push: { branches: [main] }
   pull_request:
+permissions:
+  contents: read
 jobs:
   service:
     # 서비스 단독 시험 (각 디렉터리의 wds 표준 Makefile)
@@ -12,7 +14,7 @@ jobs:
         dir: [apps/manager, agents/runtime]
     defaults: { run: { working-directory: "${{ matrix.dir }}" } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: test -f .env.prod || cp .env.example .env.prod
       - run: make preflight
       - run: make test
@@ -21,7 +23,7 @@ jobs:
     # 루트 통합 스택 (manager + agent-runtime + console + redis + nats + db)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: test -f .env.prod || cp .env.example .env.prod
       - run: make preflight
       - run: make test-all

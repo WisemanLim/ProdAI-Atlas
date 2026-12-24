@@ -68,6 +68,8 @@ make db-migrate ENV=prod
 | `DATABASE_URL` | SQLite 파일 | `db` 서비스 접속 문자열 |
 | `DB_USER` / `DB_PASSWORD` / `DB_NAME` | — | RDBMS 계정 (CHANGE_ME → 주입) |
 | `API_PORT`, `BIND_HOST` | 게시 포트 | 게시 포트 |
+| `ATLAS_AUTH_MODE` | `off` (명시) | `oidc` (미설정 기본) — `off` 는 `APP_ENV=local` + loopback 에서만, 모르는 값은 기동 실패 |
+| `ATLAS_OIDC_ISSUER` | — | `oidc` 일 때 필수 (Keycloak realm URL) |
 
 prod DB 엔진 변경: `wds-scaffold go-gin --db postgres|mysql|mariadb|sqlite --force` 로 재생성하거나
 `.env.prod`·`docker-compose.prod.yml`·`Makefile` 의 `DB_ENGINE` 를 함께 바꾼다.

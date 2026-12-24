@@ -157,7 +157,11 @@ func run(migrateOnly bool) error {
 
 // iamSetup 은 인증·인가·감사 구성이다 (PLT-IAM · PLT-TEN).
 func iamSetup(ctx context.Context, db *gorm.DB, engine string) (*api.Server, error) {
-	s := &api.Server{AuthMode: env("ATLAS_AUTH_MODE", api.AuthOff), Audit: &iam.Audit{DB: db, Engine: engine}, KeyEnv: env("APP_ENV", "local")}
+	mode, err := api.ResolveAuthMode(os.Getenv("ATLAS_AUTH_MODE"), env("APP_ENV", "local"), env("ATLAS_LISTEN", ":8080"), os.Getenv("ATLAS_PUBLISH_HOST"))
+	if err != nil {
+		return nil, err
+	}
+	s := &api.Server{AuthMode: mode, Hosts: api.AllowedHosts(), Audit: &iam.Audit{DB: db, Engine: engine}, KeyEnv: env("APP_ENV", "local")}
 	signer, ephemeral, err := iam.NewSigner(os.Getenv("ATLAS_A2A_SIGNING_KEY"), "atlas-manager")
 	if err != nil {
 		return nil, err
@@ -169,7 +173,7 @@ func iamSetup(ctx context.Context, db *gorm.DB, engine string) (*api.Server, err
 	if s.AuthMode == api.AuthOIDC {
 		issuer := os.Getenv("ATLAS_OIDC_ISSUER")
 		if issuer == "" {
-			return nil, fmt.Errorf("ATLAS_AUTH_MODE=oidc 에는 ATLAS_OIDC_ISSUER 필요")
+			return nil, fmt.Errorf("ATLAS_AUTH_MODE=oidc(기본) 에는 ATLAS_OIDC_ISSUER 필요 — 인증 없는 로컬 개발은 ATLAS_AUTH_MODE=off 를 명시")
 		}
 		s.OIDC = iam.NewOIDC(ctx, issuer, env("ATLAS_OIDC_JWKS_URL", issuer+"/protocol/openid-connect/certs"), os.Getenv("ATLAS_OIDC_AUDIENCE"))
 		s.OIDCPublic = gin.H{"issuer": issuer, "clientId": env("ATLAS_OIDC_CONSOLE_CLIENT", "atlas-console"), "cliClientId": env("ATLAS_OIDC_CLI_CLIENT", "atlas-cli")}

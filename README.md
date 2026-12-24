@@ -109,7 +109,7 @@ make local-stop
 | `ATLAS_OB_CAPTURE` | `redacted` | `redacted` | span 본문 기록 none·metadata·redacted·full (비밀은 항상 제거) |
 | `ATLAS_OB_ECHO_RECEIVER` · `ATLAS_OB_ALERT_INTERVAL` | `true` · `30` | `false` · `30` | 개발용 웹훅 수신기 · 경보 평가 주기(초) |
 | `ATLAS_EV_CURATOR_TOKEN` | `local-ev-curator` | `CHANGE_ME` | 골든셋 승인 권한 (PLT-IAM 전 대체) |
-| `ATLAS_AUTH_MODE` | `off` | `oidc` | Manager 인증: off=개발(모두 관리자) · oidc=Keycloak 토큰 또는 API 키 필수 |
+| `ATLAS_AUTH_MODE` | `off` | `oidc` | Manager 인증: off=개발(모두 관리자, `APP_ENV=local` + `BIND_HOST` loopback 에서만) · oidc=Keycloak 토큰 또는 API 키 필수. 미설정=`oidc`, 모르는 값=기동 실패 |
 | `ATLAS_KEYCLOAK_URL` · `KEYCLOAK_PORT` | `http://127.0.0.1:8180` · `8180` | 동일 | 브라우저가 여는 IdP 주소 = 토큰 issuer |
 | `KEYCLOAK_ADMIN_PASSWORD` · `ATLAS_KC_CI_SECRET` · `OPENFGA_PRESHARED_KEY` | 개발 값 | `CHANGE_ME` | IdP 관리자 · 서비스 계정 비밀 · OpenFGA 사전공유키 |
 | `ATLAS_A2A_SIGNING_KEY` | 비움(임시 키) | `CHANGE_ME` | A2A 테넌트 JWT 서명 EC P-256 PEM(또는 base64) |
@@ -164,7 +164,7 @@ atlas upgrade --dir <번들> --to 0.2.1 --dry-run   # 호환 검사(코어 범�
 
 ## 인증·권한·비밀 (M2)
 
-**인증 모드** — `ATLAS_AUTH_MODE`: local 기본 `off`(개발: 모두 관리자), prod 기본 `oidc`(Keycloak 토큰 또는 API 키 필수).
+**인증 모드** — `ATLAS_AUTH_MODE`: 기본 `oidc`(Keycloak 토큰 또는 API 키 필수). `off`(개발: 모두 관리자)는 `.env.local` 처럼 명시할 때만이며, `APP_ENV` 가 local 이 아니거나 게시 주소(`BIND_HOST`)·`ATLAS_LISTEN` 이 loopback 이 아니면 Manager 가 기동을 거부한다. 로컬 스택을 외부에 열려면(`BIND_HOST=0.0.0.0`) `oidc` 로 바꾼다. 이때 `.env.local` 의 개발용 토큰은 공개된 값이므로 `make local-all`·`local-build` 가 멈춘다 — 새 값으로 바꾸거나 `ALLOW_DEV_TOKENS=1`. `off` 모드는 Host·Origin 도 검사한다(DNS 리바인딩·교차 출처 차단): loopback·IP 와 `ATLAS_ALLOWED_HOSTS`(쉼표, compose 기본 `manager`)만 통과.
 
 | 주체 | 얻는 법 | 쓰는 곳 |
 |------|---------|---------|

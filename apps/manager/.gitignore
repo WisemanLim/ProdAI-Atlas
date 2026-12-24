@@ -12,6 +12,10 @@ secrets.yaml
 secrets.yml
 secrets.toml
 secrets.env
+# 내장 콘솔 자리표시자(ui.go 의 go:embed 대상) — 루트 .gitignore 의 dist/ 예외. 실제 콘솔 번들은 커밋하지 않는다
+!/internal/ui/dist/
+/internal/ui/dist/*
+!/internal/ui/dist/index.html
 .secrets/
 *.log
 logs/

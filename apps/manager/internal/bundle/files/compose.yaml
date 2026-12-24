@@ -472,7 +472,8 @@ services:
     - .env
     environment:
     - ATLAS_A2A_SIGNING_KEY=${ATLAS_A2A_SIGNING_KEY:-}
-    - ATLAS_AUTH_MODE=${ATLAS_AUTH_MODE:-off}
+    - ATLAS_ALLOWED_HOSTS=${ATLAS_ALLOWED_HOSTS:-manager}
+    - ATLAS_AUTH_MODE=${ATLAS_AUTH_MODE:-oidc}
     - ATLAS_FGA_TOKEN=${OPENFGA_PRESHARED_KEY:-}
     - ATLAS_FGA_URL=http://openfga:8080
     - ATLAS_GUARD_SECRET=${ATLAS_GUARD_SECRET:-}
@@ -480,6 +481,7 @@ services:
     - ATLAS_OIDC_ISSUER=${ATLAS_KEYCLOAK_URL:-http://127.0.0.1:8180}/realms/atlas
     - ATLAS_OIDC_JWKS_URL=http://keycloak:8080/realms/atlas/protocol/openid-connect/certs
     - ATLAS_PROBE_INTERVAL=${ATLAS_PROBE_INTERVAL:-5s}
+    - ATLAS_PUBLISH_HOST=${BIND_HOST:-127.0.0.1}
     - ATLAS_SECRET_IMPORT=default/guard-secret=ATLAS_GUARD_SECRET
     - ATLAS_SECRET_STORE=${ATLAS_SECRET_STORE:-file:///app/data/secrets}
     - ATLAS_SVC_URLS=gw=http://gateway:8080,ob=http://agent-ob:8000,ev=http://agent-ev:8000,gr=http://agent-gr:8000,mcpreg=http://agent-mcp-reg:8000,alrun=http://agent-al-run:8000
