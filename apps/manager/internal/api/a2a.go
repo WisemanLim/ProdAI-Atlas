@@ -163,7 +163,7 @@ func (s *Server) registry(c *gin.Context) {
 	}
 	env := c.DefaultQuery("env", "dev")
 	skillQ, tagQ, modeQ := c.Query("skill"), strings.ToLower(c.Query("tag")), c.Query("mode")
-	var docs []*regEntry
+	docs := []*regEntry{} // 결과가 없어도 null 이 아니라 [] 로 응답한다
 	for _, a := range agents {
 		var rev store.Revision
 		s.DB.WithContext(c).First(&rev, "agent_id = ? AND rev = ?", a.ID, a.CurrentRev)

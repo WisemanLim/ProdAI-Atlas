@@ -15,6 +15,7 @@ import (
 	"atlas-manager/internal/events"
 	"atlas-manager/internal/netguard"
 	"atlas-manager/internal/notify"
+	"atlas-manager/internal/secrets"
 	"atlas-manager/internal/store"
 )
 
@@ -117,6 +118,28 @@ func TestListFiltersByUnit(t *testing.T) {
 	items := out["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["name"] != "gw-route" {
 		t.Fatalf("filter = %v", items)
+	}
+}
+
+// TestEmptyListsAreArrays 는 등록된 것이 없을 때 콘솔이 읽는 목록 API 가 items 를 null 이 아닌 [] 로 주는지 확인한다.
+func TestEmptyListsAreArrays(t *testing.T) {
+	s, _ := newTestServer(t)
+	st, err := secrets.Open("file://" + t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Secrets = st
+	h := s.Router()
+	for _, p := range []string{
+		"/api/v1/orgs", "/api/v1/orgs/default/projects", "/api/v1/catalog/units", "/api/v1/agents", "/api/v1/deployments",
+		"/api/v1/a2a/registry/agents?limit=50", "/api/v1/a2a/registry/agents?limit=50&q=review", "/api/v1/approvals?org=default&status=pending",
+		"/api/v1/orgs/default/members", "/api/v1/orgs/default/apikeys", "/api/v1/orgs/default/secrets", "/api/v1/orgs/default/quotas",
+		"/api/v1/notifications/templates", "/api/v1/orgs/default/notifications/rules", "/api/v1/orgs/default/notifications/deliveries",
+	} {
+		w, out := do(t, h, "GET", p, "")
+		if _, ok := out["items"].([]any); w.Code != 200 || !ok {
+			t.Errorf("GET %s = %d %s, want items array", p, w.Code, w.Body)
+		}
 	}
 }
 
